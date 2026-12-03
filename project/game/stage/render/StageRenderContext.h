@@ -32,6 +32,9 @@ public:
 		StagePauseOverlay* pauseOverlay = nullptr;
 		bool showPickupPrompt = false;
 		bool updateGoalParticles = false;
+		const std::vector<std::unique_ptr<CarryableMirror>>* additionalCarryableMirrors = nullptr;
+		CarryableMirror* promptMirror = nullptr;
+		bool updateMirrorParticles = false;
 	};
 
 	// 3D ObjectとSkyBoxの行列を更新した後、拾える鏡のE案内をCamera位置へ合わせます。

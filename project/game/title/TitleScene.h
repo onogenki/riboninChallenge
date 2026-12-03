@@ -27,8 +27,33 @@ public:
 	void Update() override;
 	// 毎フレーム、Titleの3Dモデル・Sprite・ImGuiを描画します。
 	void Draw() override;
+	// 準備と演出が完了し、Titleの入力を受け付けられるか返します。
+	bool IsPresentationReady() const;
+	// 監視画面を停止表示している間だけtrueを返します。
+	bool IsMonitorHolding() const;
+	// 導入映像だけを表示中かと、監視カメラを描いたかを確認できます。
+	bool IsShowingIntroSprites() const;
+	bool HasDrawnCameraModel() const { return hasDrawnCameraModel_; }
+	// 3D準備後は導入中も含め、最終位置へのスキップを受け付けます。
+	bool TrySkipCameraPresentation();
 
 private:
+	class PresentationState;
+	class FramesState;
+	class NoiseState;
+	class PullBackState;
+	class MonitorHoldState;
+	class MoveDownState;
+	class ReadyState;
+	class FailedState;
+	static const PresentationState& Frames();
+	static const PresentationState& Noise();
+	static const PresentationState& PullBack();
+	static const PresentationState& MonitorHold();
+	static const PresentationState& MoveDown();
+	static const PresentationState& Ready();
+	static const PresentationState& Failed();
+	enum class PresentationResult { kContinue, kAdvance, kFailed };
 	// TitleScene専用のCameraを所有し、描画共通設定はManagerから借ります。
 	std::unique_ptr<Engine::CameraManager> cameraManager_;
 	std::unique_ptr<Engine::Camera> mainCamera_;
@@ -45,27 +70,29 @@ private:
 	bool InitializeTitleSprites();
 	// Spriteを描いた後、3Dの準備を一段階ずつ進めます。
 	void PrepareNextTitleStep();
-	// 12コマ目と3D描画の準備がそろった時だけ、切替を隠すノイズを開始します。
+	// 初回は12コマと3D準備、再訪時は3D準備を終えてからノイズを開始します。
 	void StartTitleNoise();
-	// ノイズでの切替、後退、斜め下への向き変更を順番に進めます。
+	// ノイズでの切替、後退、停止、下方向への移動を順番に進めます。
 	void UpdateTitlePresentation(float deltaTime);
-	// 3Dの準備が終わるまで12枚の導入画像を周回します。
-	void UpdateTitleFrames(float deltaTime);
+	// 初回は12枚と準備を待ち、再訪時は準備が整い次第次へ進みます。
+	PresentationResult UpdateTitleFrames(float deltaTime);
 	// ノイズを表示し終えたら、監視画面とCamera後退へ移ります。
-	void UpdateNoiseCover(float deltaTime);
+	PresentationResult UpdateNoiseCover(float deltaTime);
 	// 3Dの監視画面でも同じ12枚の映像を更新します。
 	void UpdateMonitorFrames(float deltaTime);
 	// 監視画面からCameraを後退させ、ノイズを消します。
-	void UpdatePullBack(float deltaTime);
-	// 後退した位置でCameraを下へ向け、入力できる状態へ移ります。
-	void UpdateTiltDown(float deltaTime);
+	bool UpdatePullBack(float deltaTime);
+	// 後退後の監視画面を一定時間表示してから下降へ進みます。
+	bool UpdateMonitorHold(float deltaTime);
+	// 後退後にCameraを下へ移動し、停止後に入力できる状態へ移ります。
+	bool UpdateMoveDown(float deltaTime);
 	// SkyBox Textureが読めた時だけ、SkyBoxとEditor用Resource一覧を準備します。
 	bool InitializeSkyBoxAndEditorResources();
 	// Camera・Light・3Dモデル・Sprite・SkyBoxを、このフレームの状態へ更新します。
 	void UpdateSceneContent();
 	// Title専用の編集UIを更新します。
 	void UpdateEditorUi(bool isGameViewActive);
-	// TitleからDebugまたはStage1へ移る入力を確認します。
+	// TitleからDebugまたはStage Selectへ移る入力を確認します。
 	void UpdateSceneTransition(bool isGameViewActive);
 
 	// TitleEditorへManager所有の一覧を貸し、追加・削除操作を結び付けます。
@@ -102,23 +129,21 @@ private:
 	// 先にSpriteを描き、その後で3Dの準備を開始します。
 	bool isSpriteReady_ = false;
 	bool hasDrawnTitleSprite_ = false;
-	// モデルを一度描画してからノイズへ進みます。
-	bool hasDrawnPreparedScene_ = false;
-	// 導入画像を繰り返し、準備完了後はノイズ・後退・下向きの順に進めます。
-	enum class PresentationStep
-	{
-		kFrames,
-		kNoiseCover,
-		kPullBack,
-		kTiltDown,
-		kReady,
-		kFailed,
-	};
-	PresentationStep presentationStep_ = PresentationStep::kFrames;
+	bool hasDrawnCameraModel_ = false;
+	// スキップと画面切替に同じSpace押下を二重使用しません。
+	bool skipInputThisFrame_ = false;
+	// 初回演出後の再訪では、準備完了を待って導入を短縮します。
+	bool isReturningVisit_ = false;
+	// 各段階の処理を共有状態へ委譲し、状態オブジェクトは固定インスタンスを参照します。
+	const PresentationState* presentationState_ = nullptr;
 	// 必須モデル・画像・SkyBoxがそろわない時は、未生成の描画物を更新しません。
 	bool isInitialized_ = false;
 	// ノイズ・Camera移動の各段階での経過時間です。
 	float presentationTimer_ = 0.0f;
+	// タイトル名のフェードイン時間はCamera移動時間と別に持ちます。
+	float titleLogoFadeTime_ = 0.0f;
+	// タイトル表示後のSpace案内を点滅させる時間です。
+	float spacePromptTime_ = 0.0f;
 
 	// 仮画像を0.1秒ごとに進めるための時間です。
 	float titleFrameTimer_ = 0.0f;

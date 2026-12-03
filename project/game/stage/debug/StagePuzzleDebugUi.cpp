@@ -103,7 +103,9 @@ void StagePuzzleDebugUi::DrawCollision(const CollisionContext& context)
 			mirrorCollision.isCollision);
 	}
 
-	if (context.carryableMirror && !context.carryableMirror->IsCarried()) {
+	// 無効な鏡のCollider枠を表示せず、実際の当たり判定と一致させます。
+	if (context.carryableMirror && !context.carryableMirror->IsCarried() &&
+		context.carryableMirror->GetCollider().IsEnabled()) {
 		const Collision::CollisionInfo carryableCollision =
 			context.player->CheckCollision(context.carryableMirror->GetCollider());
 		ImGuiManager::GetInstance()->DrawObbCollisionDebug(

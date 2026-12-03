@@ -36,6 +36,9 @@ void TextureManager::Finalize()
 		}
 	}
 	textureDatas_.clear();
+	reloadQueue_.clear();
+	reloadIndex_ = 0;
+	reloadFailureCount_ = 0;
 	// 借りたManagerへの参照を残さず、再初期化前の誤使用を防ぎます。
 	dxCommon_ = nullptr;
 	srvManager_ = nullptr;
@@ -62,6 +65,13 @@ bool TextureManager::LoadTexture(const std::string& filePath)
 // 保存時刻が変わった画像だけを再読込し、通常フレームのGPU転送を避けます。
 void TextureManager::UpdateHotReload()
 {
+	// 強制Reload中は一枚だけ処理し、通常の変更監視による二重読込を防ぎます。
+	if (IsReloadQueued()) {
+		const auto found = textureDatas_.find(reloadQueue_[reloadIndex_]);
+		if (found == textureDatas_.end() || !ReloadTexture(found->first, found->second)) { ++reloadFailureCount_; }
+		++reloadIndex_;
+		return;
+	}
 	for (auto& [filePath, textureData] : textureDatas_) {
 		std::error_code error;
 		const std::filesystem::file_time_type currentWriteTime =
@@ -82,16 +92,27 @@ void TextureManager::ReloadAllLoadedTextures()
 	}
 }
 
+// 画面の長い停止を避けるため、現在の登録名だけをコピーして順番待ちにします。
+bool TextureManager::RequestReloadAllLoadedTextures()
+{
+	if (IsReloadQueued() || !dxCommon_ || !srvManager_) { return false; }
+	reloadQueue_.clear();
+	reloadQueue_.reserve(textureDatas_.size());
+	for (const auto& [filePath, textureData] : textureDatas_) { reloadQueue_.push_back(filePath); }
+	reloadIndex_ = 0;
+	reloadFailureCount_ = 0;
+	return true;
+}
 // 参照元が保持するSRV番号を変えないため、同じ番号の一時データを作ってから差し替えます。
-void TextureManager::ReloadTexture(const std::string& filePath, TextureData& textureData)
+bool TextureManager::ReloadTexture(const std::string& filePath, TextureData& textureData)
 {
 	TextureData reloadedTexture{};
 	reloadedTexture.srvIndex_ = textureData.srvIndex_;
 	reloadedTexture.srvHandleCPU_ = textureData.srvHandleCPU_;
 	reloadedTexture.srvHandleGPU_ = textureData.srvHandleGPU_;
-	if (CreateTextureData(filePath, reloadedTexture, false)) {
-		textureData = std::move(reloadedTexture);
-	}
+	if (!CreateTextureData(filePath, reloadedTexture, false)) { return false; }
+	textureData = std::move(reloadedTexture);
+	return true;
 }
 
 // 画像形式ごとの読込・GPU転送・SRV作成を一箇所に保ち、初回と再読込で同じ手順を使います。

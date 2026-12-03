@@ -90,6 +90,10 @@ void Input::Update()
 	memcpy(keyPre_, key_, sizeof(key_));
 	mouseStatePre_ = mouseState_;
 	UpdateKeyboard();
+#ifdef USE_IMGUI
+	// 自動確認用の押下を取得後に一度だけ重ね、同じフレームのSceneへ渡します。
+	if (smokeKeyQueued_) { key_[smokeKey_] = 0x80; smokeKeyQueued_ = false; }
+#endif
 	UpdateMouse();
 	UpdateGamepads();
 	UpdateCurrentDevice();
@@ -188,6 +192,7 @@ void Input::UpdateGamepads()
 			currentState = {};
 			hr = gamepads_[i]->GetDeviceState(sizeof(DIJOYSTATE), &currentState);
 		}
+		padStateValid_[i] = SUCCEEDED(hr);
 		padStates_[i] = SUCCEEDED(hr) ? currentState : DIJOYSTATE{};
 	}
 }
@@ -241,6 +246,7 @@ void Input::SearchGamepads() {
 	gamepads_.clear();
 	padStates_.clear();
 	padStatesPre_.clear();
+	padStateValid_.clear();
 	if (!directInput_) {
 		return;
 	}
@@ -271,6 +277,7 @@ void Input::SearchGamepads() {
 			self->gamepads_.push_back(newPad);
 			self->padStates_.emplace_back();
 			self->padStatesPre_.emplace_back();
+			self->padStateValid_.push_back(false);
 
 			return DIENUM_CONTINUE;
 		},
@@ -288,6 +295,8 @@ Input* Input::GetInstance() {
 
 // 現在フレームの指定キーを読み、押し続け中の操作にも使えるようにします。
 bool Input::PushKey(BYTE keyNumber){
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	//指定キーを押していればtrueを返す
 	if (key_[keyNumber]) {
 		return true;
@@ -297,6 +306,8 @@ bool Input::PushKey(BYTE keyNumber){
 }
 // 前フレームとの差を調べ、一回だけ反応させたい操作に使います。
 bool Input::TriggerKey(BYTE keyNumber){
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	if (key_[keyNumber] && !keyPre_[keyNumber]){
 		return true;
 	}
@@ -305,6 +316,8 @@ bool Input::TriggerKey(BYTE keyNumber){
 // 押し続けを再入力扱いしないため、全キーの今回と前回だけを比較します。
 bool Input::TriggerAnyKeyExcept(BYTE excludedKey) const
 {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	for (int index = 0; index < 256; ++index) {
 		if (index != excludedKey && key_[index] && !keyPre_[index]) {
 			return true;
@@ -312,8 +325,43 @@ bool Input::TriggerAnyKeyExcept(BYTE excludedKey) const
 	}
 	return false;
 }
+
+// 操作案内の待機時間に使うため、押し続けとスティックの遊び幅も含めて判定します。
+bool Input::IsAnyInputActive(bool includeMouseMovement) const
+{
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
+	for (BYTE key : key_) {
+		if (key) { return true; }
+	}
+	if ((includeMouseMovement && (mouseState_.lX != 0 || mouseState_.lY != 0)) || mouseState_.lZ != 0) {
+		return true;
+	}
+	for (BYTE button : mouseState_.rgbButtons) {
+		if (button & 0x80) { return true; }
+	}
+	for (size_t index = 0; index < padStates_.size(); ++index) {
+		if (index >= padStateValid_.size() || !padStateValid_[index]) {
+			continue;
+		}
+		const DIJOYSTATE& pad = padStates_[index];
+		for (BYTE button : pad.rgbButtons) {
+			if (button & 0x80) { return true; }
+		}
+		for (DWORD pov : pad.rgdwPOV) {
+			if ((pov & 0xffffu) != 0xffffu) { return true; }
+		}
+		if (NormalizePadAxis(pad.lX) != 0.0f || NormalizePadAxis(pad.lY) != 0.0f ||
+			NormalizePadAxis(pad.lRx) != 0.0f || NormalizePadAxis(pad.lRy) != 0.0f) {
+			return true;
+		}
+	}
+	return false;
+}
 // 前フレームとの差を調べ、パッドのボタンを一回だけ反応させます。
 bool Input::TriggerPadButton(int padIndex, int button) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	// 指定されたインデックスが範囲外なら拒否
 	if (padIndex < 0 || padIndex >= static_cast<int>(padStates_.size()) || button < 0 || button >= 32) return false;
 
@@ -327,6 +375,8 @@ bool Input::TriggerPadButton(int padIndex, int button) {
 
 // 今フレームのマウスボタンを読み、ドラッグなど押し続ける操作に使います。
 bool Input::IsMouseButtonPressed(int button) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	if (button < 0 || button >= 4) return false;
 	if (mouseState_.rgbButtons[button] & 0x80) {
 		return true;
@@ -336,12 +386,16 @@ bool Input::IsMouseButtonPressed(int button) {
 
 // 前フレームとの差を調べ、クリックを押した瞬間だけ成立させます。
 bool Input::TriggerMouseButton(int button) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	if (button < 0 || button >= 4) return false;
 	return (mouseState_.rgbButtons[button] & 0x80) && !(mouseStatePre_.rgbButtons[button] & 0x80);
 }
 
 // 今フレームのパッドボタンを読み、押し続ける操作に使います。
 bool Input::IsPadButtonPressed(int padIndex, int button) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return false; }
 	if (padIndex < 0 || padIndex >= static_cast<int>(padStates_.size()) || button < 0 || button >= 32) return false;
 
 	if (padStates_[padIndex].rgbButtons[button]) {
@@ -353,6 +407,8 @@ bool Input::IsPadButtonPressed(int padIndex, int button) {
 
 // 左スティックの横方向を読み、共通の範囲と遊び幅で判定します。
 float Input::GetPadLeftAxisX(int padIndex) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return 0.0f; }
 	if (padIndex >= 0 && padIndex < static_cast<int>(padStates_.size())) {
 		return NormalizePadAxis(padStates_[padIndex].lX);
 	}
@@ -360,6 +416,8 @@ float Input::GetPadLeftAxisX(int padIndex) {
 }
 // 左スティックの縦方向を読み、横方向と同じ遊び幅で判定します。
 float Input::GetPadLeftAxisY(int padIndex) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return 0.0f; }
 	if (padIndex >= 0 && padIndex < static_cast<int>(padStates_.size())) {
 		// 符号はここで反転せず、DirectInputから取得した向きをそのまま返します。
 		return NormalizePadAxis(padStates_[padIndex].lY);
@@ -369,6 +427,8 @@ float Input::GetPadLeftAxisY(int padIndex) {
 
 // 右スティックの横方向を読み、左スティックと同じ基準で判定します。
 float Input::GetPadRightAxisX(int padIndex) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return 0.0f; }
 	if (padIndex >= 0 && padIndex < static_cast<int>(padStates_.size())) {
 		return NormalizePadAxis(padStates_[padIndex].lRx);
 	}
@@ -377,6 +437,8 @@ float Input::GetPadRightAxisX(int padIndex) {
 
 // 右スティックの縦方向を読み、他の軸と同じ基準で判定します。
 float Input::GetPadRightAxisY(int padIndex) {
+	// Reload中も入力状態は取得し、ゲーム操作だけを停止します。
+	if (interactionBlocked_) { return 0.0f; }
 	if (padIndex >= 0 && padIndex < static_cast<int>(padStates_.size())) {
 		return NormalizePadAxis(padStates_[padIndex].lRy);
 	}

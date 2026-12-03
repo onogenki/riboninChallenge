@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <memory>
 #include <numbers>
+#include <stdexcept>
 #include <Windows.h>
 #include "../../externals/nlohmann/json.hpp"
 
@@ -146,8 +147,23 @@ namespace
 		if (!objectData.fileName.empty()) {
 			object["file_name"] = objectData.fileName;
 		}
+		if (!objectData.textureOverride.empty()) {
+			object["texture_override"] = objectData.textureOverride;
+		}
+		// 未指定でも編集箇所を残し、ImGui保存後も三状態のモデル名を設定できます。
+		if (objectData.objectType == "CHECKPOINT") {
+			object["checkpoint_models"] = {
+				{ "unreached", objectData.checkpointModels[0] },
+				{ "current", objectData.checkpointModels[1] },
+				{ "passed", objectData.checkpointModels[2] }
+			};
+		}
 		if (!objectData.eventId.empty()) {
 			object["event_id"] = objectData.eventId;
+		}
+		if (objectData.spawnOnCheckpoint) { object["spawn_on_checkpoint"] = true; }
+		if (!objectData.checkpointId.empty()) {
+			object["checkpoint_id"] = objectData.checkpointId;
 		}
 		if (!objectData.eventCameraName.empty()) {
 			object["event_camera"] = objectData.eventCameraName;
@@ -384,9 +400,32 @@ namespace
 		objectData.fileName = object["file_name"].get<std::string>();
 	}
 
+	if (object.contains("texture_override"))
+	{
+		objectData.textureOverride = object["texture_override"].get<std::string>();
+	}
+
+	if (object.contains("checkpoint_models")) {
+		const auto& models = object.at("checkpoint_models");
+		if (!models.is_object()) { throw std::invalid_argument("checkpoint_models must be an object"); }
+		const char* names[] = { "unreached", "current", "passed" };
+		for (size_t index = 0; index < objectData.checkpointModels.size(); ++index) {
+			if (models.contains(names[index])) { objectData.checkpointModels[index] = models.at(names[index]).get<std::string>(); }
+		}
+	}
+
 	if (object.contains("event_id"))
 	{
 		objectData.eventId = object["event_id"].get<std::string>();
+	}
+
+	if (object.contains("spawn_on_checkpoint")) {
+		objectData.spawnOnCheckpoint = object.at("spawn_on_checkpoint").get<bool>();
+	}
+
+	if (object.contains("checkpoint_id"))
+	{
+		objectData.checkpointId = object["checkpoint_id"].get<std::string>();
 	}
 
 	if (object.contains("event_camera"))

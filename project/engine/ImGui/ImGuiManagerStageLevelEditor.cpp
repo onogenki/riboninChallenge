@@ -10,25 +10,25 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 	const std::string& status,
 	LevelLoader::LevelData* levelData,
 	int& selectedObjectIndex,
+	bool playerSelected,
 	bool canUndo,
 	bool canRedo)
 {
 	LevelEditorResult result{};
 #ifdef USE_IMGUI
-	if (inspectorDockId_ != 0) {
-		ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
-	}
-	if (!ImGui::Begin("Inspector", &showModelWindow_)) {
-		ImGui::End();
-		return result;
-	}
+	if (!BeginInspectorWindow(true)) { return result; }
 
 	// 保存先と再読込を独立した欄にまとめ、選択物の編集欄を探しやすくします。
 	if (ImGui::CollapsingHeader("Map File", ImGuiTreeNodeFlags_DefaultOpen)) {
 		ImGui::TextWrapped("%s", filePath.c_str());
 		ImGui::Checkbox("Auto Reload", &autoReload);
-		ImGui::TextDisabled("Watches changes saved by an external editor.");
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Watches changes saved by an external editor."); }
 		result.saveRequested = ImGui::Button("Save Map");
+		// 幅に余裕がある時は一行に収め、狭い画面では従来どおり改行します。
+		const ImGuiStyle& style = ImGui::GetStyle();
+		const float remainingButtonsWidth = ImGui::CalcTextSize("Reload Now").x + ImGui::CalcTextSize("Undo").x +
+			ImGui::CalcTextSize("Redo").x + style.FramePadding.x * 6.0f + style.ItemSpacing.x * 3.0f;
+		if (ImGui::GetContentRegionAvail().x - ImGui::GetItemRectSize().x >= remainingButtonsWidth) { ImGui::SameLine(); }
 		result.reloadRequested = ImGui::Button("Reload Now");
 		if (ImGui::IsItemHovered()) {
 			ImGui::SetTooltip("Discards unsaved edits and reloads the JSON file.");
@@ -68,14 +68,115 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 	}
 	ImGui::TextWrapped("Status: %s", status.c_str());
 
+	// 追加操作を対象物の詳細より前に置き、新規作成と既存地点の変更を区別します。
+	if (levelData && !levelData->objects.empty()) {
+		if (ImGui::CollapsingHeader("New Hazard Light")) {
+			ImGui::TextWrapped("Add a straight hazard light near the player. Set its start and end in Object Details, then Save Map.");
+			result.addStaticLightRequested = ImGui::Button("Add Static Hazard Light");
+			ImGui::TextDisabled("Up to 16 static lights per stage.");
+			ImGui::SeparatorText("Moving Hazard Lights");
+			ImGui::TextWrapped("To edit existing moving lights, prepare them first, then select one in Map Objects.");
+			if (ImGui::Button("Prepare Existing Moving Lights")) { result.addMovingLightRequested = -1; }
+			ImGui::TextWrapped("Add a moving light near the player. Position it in Object Details, then Save Map.");
+			if (ImGui::Button("Add Pink: Sweeping")) { result.addMovingLightRequested = 1; }
+			if (ImGui::Button("Add Yellow: Moving")) { result.addMovingLightRequested = 2; }
+			if (ImGui::Button("Add Blue: Pulsing")) { result.addMovingLightRequested = 3; }
+			if (ImGui::Button("Add Green: Three Orbiting")) { result.addMovingLightRequested = 4; }
+			ImGui::TextDisabled("Up to 4 of each moving type per stage.");
+		}
+		if (ImGui::CollapsingHeader("Start - Carry Mirror Setup")) {
+			ImGui::TextWrapped("Stage start placement is separate from checkpoint return positions.");
+			const LevelLoader::ObjectData* secondMirror = nullptr;
+			int mirrorCount = 0;
+			for (const auto& object : levelData->objects) {
+				if (object.objectType == "CARRYABLE_MIRROR" && ++mirrorCount == 2) { secondMirror = &object; break; }
+			}
+			const bool hasStartMirror = secondMirror && !secondMirror->spawnOnCheckpoint;
+			if (hasStartMirror) {
+				// 開始位置の削除は赤く表示し、中間地点の復帰位置を消す操作とは区別します。
+				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.16f, 0.16f, 1.0f));
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.24f, 0.24f, 1.0f));
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.50f, 0.10f, 0.10f, 1.0f));
+				result.removeCarryMirrorRequested = ImGui::Button("Remove Start Mirror B");
+				ImGui::PopStyleColor(3);
+				ImGui::TextWrapped("Removes the start placement. Checkpoint return positions stay.");
+			} else {
+				result.addCarryMirrorRequested = ImGui::Button("Add Start Mirror B");
+				ImGui::TextWrapped("Adds the second mirror at the stage start without changing checkpoints.");
+			}
+		}
+		if (ImGui::CollapsingHeader("New Checkpoint")) {
+			ImGui::TextWrapped("Each new checkpoint includes Mirror A (required). Choose whether it also has Mirror B.");
+			result.addCheckpointOneMirrorRequested = ImGui::Button("Create Checkpoint: Mirror A");
+			result.addCheckpointTwoMirrorsRequested = ImGui::Button("Create Checkpoint: Mirror A + B");
+		}
+		if (ImGui::CollapsingHeader("Existing Checkpoint - Mirror A / B")) {
+			int selectedMirrorCount = -1;
+			if (selectedObjectIndex >= 0 && selectedObjectIndex < static_cast<int>(levelData->objects.size())) {
+				const auto& selected = levelData->objects[selectedObjectIndex];
+				const std::string checkpointName = selected.objectType == "CHECKPOINT" ? selected.name :
+					(selected.objectType == "CHECKPOINT_MIRROR" ? selected.checkpointId : std::string{});
+				ImGui::TextWrapped("Selected checkpoint: %s", checkpointName.empty() ? "(select below)" : checkpointName.c_str());
+				int order = 0;
+				for (const auto& object : levelData->objects) {
+					if (object.objectType != "CHECKPOINT") { continue; }
+					++order;
+					if (object.name == checkpointName) {
+						int mirrorCount = 0;
+						for (const auto& mirrorPosition : levelData->objects) {
+							if (mirrorPosition.objectType == "CHECKPOINT_MIRROR" && mirrorPosition.checkpointId == checkpointName) { ++mirrorCount; }
+						}
+						// 名前と順番、座標を同時に示し、別の地点を誤って変更しないようにします。
+						selectedMirrorCount = mirrorCount;
+						ImGui::Text("Checkpoint %d: %s", order, mirrorCount >= 2 ? "Mirror A + B (2)" : "Mirror A only (1)");
+						ImGui::Text("Position: %.2f, %.2f, %.2f", object.translation.x, object.translation.y, object.translation.z);
+						std::vector<std::string> mirrorNames;
+						for (const auto& mirror : levelData->objects) {
+							if (mirror.objectType == "CARRYABLE_MIRROR") { mirrorNames.push_back(mirror.name); }
+						}
+						for (size_t slot = 0; slot < 2; ++slot) {
+							const LevelLoader::ObjectData* found = nullptr;
+							for (const auto& position : levelData->objects) {
+								if (position.objectType == "CHECKPOINT_MIRROR" && position.checkpointId == checkpointName && slot < mirrorNames.size() && position.eventId == mirrorNames[slot]) { found = &position; break; }
+							}
+							if (found) {
+								ImGui::Text("Mirror %s: %.2f, %.2f, %.2f", slot == 0 ? "A (required)" : "B", found->translation.x, found->translation.y, found->translation.z);
+								// 対応先を探し直さず、選んだ復帰位置のPositionを直接編集できます。
+								ImGui::PushID(static_cast<int>(slot));
+								if (ImGui::Button(slot == 0 ? "Edit Mirror A return position" : "Edit Mirror B return position")) {
+									selectedObjectIndex = static_cast<int>(found - levelData->objects.data());
+								}
+								ImGui::PopID();
+							} else { ImGui::TextDisabled("Mirror %s: not set", slot == 0 ? "A (required)" : "B"); }
+						}
+						break;
+					}
+				}
+			}
+			ImGui::TextWrapped("Select a checkpoint or its mirror return position in Map Objects below.");
+			// 現在の地点に必要な一方だけを表示し、１枚用と２枚用の切替を明確にします。
+			ImGui::BeginDisabled(selectedMirrorCount < 0);
+			if (selectedMirrorCount >= 2) {
+				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.65f, 0.16f, 0.16f, 1.0f));
+				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.82f, 0.24f, 0.24f, 1.0f));
+				ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.50f, 0.10f, 0.10f, 1.0f));
+				result.removeCheckpointMirrorTwoRequested = ImGui::Button("Change to Mirror A only");
+				ImGui::PopStyleColor(3);
+			} else {
+				result.addCheckpointMirrorTwoRequested = ImGui::Button("Change to Mirror A + B");
+			}
+			ImGui::EndDisabled();
+			ImGui::TextWrapped("Mirror A is required. Add/Remove changes B only at the selected checkpoint; other checkpoints are unchanged.");
+		}
+	}
 	ImGui::SeparatorText("Map Objects");
 	if (!levelData || levelData->objects.empty()) {
 		ImGui::TextDisabled("No editable map objects.");
 	} else {
 		std::vector<LevelLoader::ObjectData>& objects = levelData->objects;
-		if (selectedObjectIndex < 0 ||
-			selectedObjectIndex >= static_cast<int>(objects.size())) {
-			selectedObjectIndex = 0;
+		// -1 は未選択を表し、削除した物を自動的に選び直さないようにします。
+		if (selectedObjectIndex < -1 || selectedObjectIndex >= static_cast<int>(objects.size())) {
+			selectedObjectIndex = -1;
 		}
 
 		auto findTriggerIndexForCamera = [&](const std::string& cameraName) {
@@ -87,48 +188,98 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 			}
 			return -1;
 		};
-		if (objects[selectedObjectIndex].objectType == "EVENT_CAMERA") {
+		if (selectedObjectIndex >= 0 && objects[selectedObjectIndex].objectType == "EVENT_CAMERA") {
 			const int triggerIndex = findTriggerIndexForCamera(objects[selectedObjectIndex].name);
 			if (triggerIndex >= 0) {
 				selectedObjectIndex = triggerIndex;
 			}
 		}
 
+		// 旧Stageで未使用だった緑Lightは値を残し、編集しても出現しないことを示します。
+		const auto isInactiveLegacyLight = [&](const LevelLoader::ObjectData& data) {
+			return data.objectType == "ORBIT_LIGHT" && std::any_of(objects.begin(), objects.end(), [&](const auto& setup) {
+				return setup.objectType == "MOVING_LIGHT_CONFIG" && !setup.eventId.empty() && setup.eventId == data.name;
+			});
+		};
 		auto makeObjectDisplayName = [&](int index) {
 			const LevelLoader::ObjectData& data = objects[index];
 			if (data.objectType == "EVENT_TRIGGER") {
 				return std::string("Event Camera + Trigger: ") + data.name;
 			}
-			return data.name;
+			if (data.objectType == "CARRYABLE_MIRROR" || data.objectType == "CHECKPOINT_MIRROR") {
+				std::vector<std::string> mirrors;
+				for (const auto& object : objects) { if (object.objectType == "CARRYABLE_MIRROR") { mirrors.push_back(object.name); } }
+				const std::string target = data.objectType == "CARRYABLE_MIRROR" ? data.name : data.eventId;
+				const bool second = mirrors.size() > 1 && mirrors[1] == target;
+				const char* label = second ? "Mirror B" : "Mirror A";
+				return data.objectType == "CARRYABLE_MIRROR"
+					? std::string("Start ") + label + " (" + data.name + ")"
+					: data.checkpointId + " - " + label + " Return (" + data.name + ")";
+			}
+			return isInactiveLegacyLight(data) ? data.name + " (inactive legacy)" : data.name;
 		};
 
-		const std::string selectedName = makeObjectDisplayName(selectedObjectIndex);
+		const std::string selectedName = selectedObjectIndex >= 0 ? makeObjectDisplayName(selectedObjectIndex) : (playerSelected ? "Player (current position)" : "(none)");
 		if (ImGui::BeginCombo("Selected Object", selectedName.c_str())) {
-			for (int index = 0; index < static_cast<int>(objects.size()); ++index) {
-				if (objects[index].objectType == "EVENT_CAMERA" &&
-					findTriggerIndexForCamera(objects[index].name) >= 0) {
-					continue;
-				}
-
-				const bool isSelected = index == selectedObjectIndex;
-				const std::string displayName = makeObjectDisplayName(index);
-				if (ImGui::Selectable(displayName.c_str(), isSelected)) {
-					selectedObjectIndex = index;
-				}
-				if (isSelected) {
-					ImGui::SetItemDefaultFocus();
+			// JSONの順序や添字は変えず、選択一覧だけを役割別に表示します。
+			const auto categoryOf = [](const LevelLoader::ObjectData& data) {
+				if (data.objectType == "CHECKPOINT" || data.objectType == "CHECKPOINT_MIRROR") { return 0; }
+				if (data.objectType == "CARRYABLE_MIRROR") { return 1; }
+				if (data.objectType == "STATIC_LIGHT" || data.objectType == "ORBIT_LIGHT" ||
+					data.objectType == "CEILING_SWEEP_LIGHT" || data.objectType == "HORIZONTAL_MOVE_LIGHT" ||
+					data.objectType == "BOTTOM_PULSE_LIGHT" ||
+					data.objectType == "CHARGE_SWITCH" || data.objectType == "PUZZLE_MIRROR" ||
+					data.objectType == "MIRROR_FLOOR") { return 2; }
+				if (data.objectType == "EVENT_CAMERA" || data.objectType == "EVENT_TRIGGER" ||
+					data.objectType == "CAMERA_AREA") { return 3; }
+				return 4;
+			};
+			constexpr const char* categories[] = {
+				"Checkpoints and return positions", "Carry mirrors", "Lights and puzzle",
+				"Cameras and triggers", "Stage objects and other" };
+			for (int category = 0; category < 5; ++category) {
+				bool headingShown = false;
+				for (int index = 0; index < static_cast<int>(objects.size()); ++index) {
+					if (objects[index].objectType == "MOVING_LIGHT_CONFIG" || categoryOf(objects[index]) != category ||
+						(objects[index].objectType == "EVENT_CAMERA" && findTriggerIndexForCamera(objects[index].name) >= 0) ||
+						(objects[index].objectType == "CARRYABLE_MIRROR" && objects[index].spawnOnCheckpoint)) {
+						continue;
+					}
+					if (!headingShown) {
+						ImGui::SeparatorText(categories[category]);
+						headingShown = true;
+					}
+					const bool isSelected = index == selectedObjectIndex;
+					const std::string displayName = makeObjectDisplayName(index);
+					ImGui::PushID(index);
+					if (ImGui::Selectable(displayName.c_str(), isSelected)) { selectedObjectIndex = index; }
+					ImGui::PopID();
+					if (isSelected) { ImGui::SetItemDefaultFocus(); }
 				}
 			}
 			ImGui::EndCombo();
 		}
 
+		// 未選択なら詳細欄を描かず、次の選択操作までギズモを表示しません。
+		if (selectedObjectIndex < 0) {
+			// Playerの現在位置は保存用配置ではないため、ギズモで一時的に移動します。
+			ImGui::TextDisabled(playerSelected ? "Player position is temporary. Use the Move gizmo in Edit View." : "Select an object to edit.");
+			ImGui::End();
+			return result;
+		}
 		LevelLoader::ObjectData& objectData = objects[selectedObjectIndex];
 		ImGui::SeparatorText("Object Details");
 		// 狭いInspectorでも選択対象の名前を最後まで読み、判定先を取り違えないよう折り返します。
 		ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.50f, 0.82f, 1.0f, 1.0f));
-		ImGui::TextWrapped("Editing: %s", objectData.name.c_str());
+		ImGui::TextWrapped("Editing: %s", makeObjectDisplayName(selectedObjectIndex).c_str());
 		ImGui::PopStyleColor();
 		ImGui::TextWrapped("Model: %s", objectData.fileName.empty() ? "(none)" : objectData.fileName.c_str());
+		if (isInactiveLegacyLight(objectData)) {
+			ImGui::TextWrapped("This legacy light was inactive before editing was enabled. Add a new Green light to use it in this stage.");
+		}
+		if (objectData.objectType == "CARRYABLE_MIRROR" && objectData.spawnOnCheckpoint) {
+			ImGui::TextWrapped("Not present at stage start; appears at its checkpoint. Use Add Start Mirror B to restore the start placement.");
+		}
 		// Tagと削除を同じ行に置き、狭いInspectorでも対象名を確認してから押せるようにします。
 		if (ImGui::BeginTable("ObjectTagActions", 2, ImGuiTableFlags_SizingStretchProp)) {
 			ImGui::TableSetupColumn("Tag", ImGuiTableColumnFlags_WidthStretch);
@@ -225,6 +376,10 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 			// 対象名とモデルを判定操作の直前にも示し、別の配置物への誤追加を防ぎます。
 			ImGui::TextWrapped("Target: %s", objectData.name.c_str());
 			ImGui::TextWrapped("Model: %s", objectData.fileName.empty() ? "(none)" : objectData.fileName.c_str());
+		if (isInactiveLegacyLight(objectData)) {
+			ImGui::TextWrapped("This legacy light was inactive before editing was enabled. Add a new Green light to use it in this stage.");
+		}
+
 			const bool canAddSolidCollider = objectData.type == "MESH" && !objectData.fileName.empty() &&
 				objectData.tag != "Mirror" && objectData.tag != "Floor" && objectData.tag != "PlayerStart" &&
 				objectData.objectType != "CARRYABLE_MIRROR" && objectData.objectType != "EVENT_TRIGGER" &&
@@ -431,6 +586,7 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 			}
 		}
 
+
 		if (ImGui::CollapsingHeader("Object Actions")) {
 			ImGui::Text("Selected: %s", objectData.name.c_str());
 			result.addSphereRequested = ImGui::Button("Add Sphere Object");
@@ -456,6 +612,7 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 	(void)status;
 	(void)levelData;
 	(void)selectedObjectIndex;
+	(void)playerSelected;
 	(void)canUndo;
 	(void)canRedo;
 #endif

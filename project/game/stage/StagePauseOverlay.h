@@ -10,17 +10,23 @@ namespace Engine { class DirectXCommon; }
 namespace Engine { class Sprite; }
 namespace Engine { class SpriteCommon; }
 
-// Stage1のTab・Pause案内と、拾える鏡のE案内を所有します。
+// Stage1のHP、Tab・Pause案内、拾える鏡のE案内を所有します。
 class StagePauseOverlay
 {
 public:
 	StagePauseOverlay();
 	~StagePauseOverlay();
 
-	// 四枚すべて準備できた時だけ、通常画面とPause画面の案内を使えるようにします。
+	// HPと案内に必要なSpriteと画像がそろった時だけ、表示を使えるようにします。
 	bool Initialize(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// 画面サイズに合わせ、常時案内と停止中の案内を同じ比率で配置します。
-	void Update(float clientWidth, float clientHeight);
+	// 操作中はTab案内を消し、無操作が続いた時だけ右上へ薄く表示します。
+	void Update(float clientWidth, float clientHeight, float deltaTime, bool inputActive, bool hintEnabled);
+	// W・Sで選んだ項目を描画時に強調します。
+	void SetPauseSelection(int selection);
+	// 中間ポイント到達の有無に応じて、やり直し案内を切り替えます。
+	bool SetCheckpointReached(bool reached);
+	// 生存数に対応する数字へ切り替え、画像が使えない時は失敗を返します。
+	bool SetRemainingHp(int remainingHp);
 	// 拾える鏡の上にE案内を置き、拾えない時は描画を止めます。
 	void UpdatePickupPrompt(
 		const Engine::Camera* camera,
@@ -29,19 +35,36 @@ public:
 		bool enabled,
 		float clientWidth,
 		float clientHeight);
-	// Scene終了時に、所有する四枚のSpriteを解放します。
+	// Scene終了時に、HPと案内のSpriteを解放します。
 	void Finalize();
-	// Tab案内だけを常時描画するための一覧を貸します。
+	// 待機時に薄くなるTab案内を描画側へ貸します。
 	const std::vector<std::unique_ptr<Engine::Sprite>>& GetTabSprites() const;
+	// 左上のPlayerアイコンと現在のHP数字を描画側へ貸します。
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetHpSprites() const;
 	// Pause中だけ上から重ねる二枚の案内を貸します。
 	const std::vector<std::unique_ptr<Engine::Sprite>>& GetPauseSprites() const;
 	// 拾える時だけ、鏡の位置に追従するE案内を描画側へ貸します。
 	const std::vector<std::unique_ptr<Engine::Sprite>>& GetPickupSprites() const;
 	bool IsPickupPromptVisible() const { return isPickupPromptVisible_; }
+	// ワープ失敗時に短い禁止案内を開始します。
+	void ShowNoWarpPrompt();
+	// Camera更新後、禁止案内をPlayerの頭上へ投影します。
+	void UpdateNoWarpPrompt(const Engine::Camera* camera, const Vector3& playerHead,
+		bool enabled, float clientWidth, float clientHeight);
+	bool IsNoWarpPromptVisible() const { return isNoWarpPromptVisible_; }
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetNoWarpSprites() const { return noWarpSprites_; }
 
 private:
 	std::vector<std::unique_ptr<Engine::Sprite>> tabSprites_;
+	std::vector<std::unique_ptr<Engine::Sprite>> hpSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> pauseSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> pickupSprites_;
+	std::vector<std::unique_ptr<Engine::Sprite>> noWarpSprites_;
 	bool isPickupPromptVisible_ = false;
+	bool isNoWarpPromptVisible_ = false;
+	float noWarpRemaining_ = 0.0f;
+	int shownHp_ = -1;
+	int pauseSelection_ = 0;
+	bool shownCheckpointReached_ = false;
+	float idleTime_ = 0.0f;
 };

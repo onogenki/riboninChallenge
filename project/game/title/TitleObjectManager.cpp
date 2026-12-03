@@ -26,26 +26,30 @@ bool TitleObjectManager::Initialize(
 	return InitializeModel(object3dCommon) && InitializeSprites(spriteCommon, directXCommon);
 }
 
-// 導入映像の板と視点を下げた後の仮床を作り、Editorの初期配置件数を記録します。
+// 監視カメラと仮床を準備し、画面材質だけに導入映像を設定します。
 bool TitleObjectManager::InitializeModel(Engine::Object3dCommon* object3dCommon)
 {
-	auto monitorScreen = Engine::Object3dFactory::Create(object3dCommon, "debug/plane.obj");
+	auto monitorScreen = Engine::Object3dFactory::Create(object3dCommon, "stageObj/camera/camera.obj");
 	auto floor = Engine::Object3dFactory::Create(object3dCommon, "debug/plane.obj");
 	if (!monitorScreen || !floor ||
 		!Engine::TextureManager::GetInstance()->LoadTexture("Resources/debug/grass.png")) {
 		return false;
 	}
-	// Spriteを隠した後も同じ絵が見えるよう、正面に仮の監視画面を置きます。
-	monitorScreen->SetTranslate({ 0.0f, 0.0f, 0.0f });
-	// モデル読込時にXが反転するため、正面をCameraへ向けてSpriteと同じ左右にします。
-	monitorScreen->SetRotate({ 0.0f, std::numbers::pi_v<float>, 0.0f });
-	monitorScreen->SetScale({ 4.0f, 2.25f, 1.0f });
-	monitorScreen->SetTextureOverride("Resources/Title/2dTitle/2DTitle1.png");
+	// OBJの画面面を原点にそろえ、導入Spriteからノイズ中に切り替えても映像の位置を保ちます。
+	monitorScreen->SetTranslate({ -0.05f, 1.087f, 5.823f });
+	monitorScreen->SetRotate({ 0.0f, -std::numbers::pi_v<float> / 2.0f, 0.0f });
+	monitorScreen->SetScale({ 1.603f, 1.603f, 1.603f });
+	// カメラ本体のcamera3d.pngを変えず、画面用newScene材質だけに映像を貼ります。
+	if (!monitorScreen->SetTextureOverrideForMaterial("newScene", "Resources/Title/2dTitle/2DTitle1.png")) {
+		return false;
+	}
 	// 遠くなったCameraから下を向いても見える位置へ、仮床だけ移します。
 	floor->SetTranslate({ 0.0f, -3.0f, -40.0f });
 	floor->SetRotate({ -std::numbers::pi_v<float> / 2.0f, 0.0f, 0.0f });
 	floor->SetScale({ 20.0f, 20.0f, 1.0f });
-	floor->SetTextureOverride("Resources/debug/grass.png");
+	if (!floor->SetTextureOverride("Resources/debug/grass.png")) {
+		return false;
+	}
 	normalObjects_.push_back(std::move(monitorScreen));
 	normalObjects_.push_back(std::move(floor));
 	baseNormalObjectCount_ = normalObjects_.size();
@@ -87,6 +91,31 @@ bool TitleObjectManager::InitializeSprites(Engine::SpriteCommon* spriteCommon, E
 	return true;
 }
 
+// 最初の画面を表示した後に読み込み、導入演出を待たせずタイトル名を準備します。
+bool TitleObjectManager::InitializeFinalTitle(Engine::SpriteCommon* spriteCommon)
+{
+	if (!spriteCommon || !Engine::TextureManager::GetInstance()->LoadTexture("Resources/font/title.png")) {
+		return false;
+	}
+	auto title = std::make_unique<Engine::Sprite>();
+	if (!title->Initialize(spriteCommon, "Resources/font/title.png")) {
+		return false;
+	}
+	title->SetAnchorPoint({ 0.5f, 0.5f });
+	// タイトル名と案内の両方を準備できた時だけ所有し、片方だけの状態を残しません。
+	if (!Engine::TextureManager::GetInstance()->LoadTexture("Resources/font/SPACE.png")) {
+		return false;
+	}
+	auto spacePrompt = std::make_unique<Engine::Sprite>();
+	if (!spacePrompt->Initialize(spriteCommon, "Resources/font/SPACE.png")) {
+		return false;
+	}
+	spacePrompt->SetAnchorPoint({ 0.5f, 0.5f });
+	finalTitle_ = std::move(title);
+	spacePrompt_ = std::move(spacePrompt);
+	ResizeTitleSprites();
+	return true;
+}
 // Spriteの画像を切り替えた後も、白背景と仮画像を現在の画面サイズへ合わせます。
 void TitleObjectManager::ResizeTitleSprites()
 {
@@ -100,9 +129,22 @@ void TitleObjectManager::ResizeTitleSprites()
 	};
 	sprites_[0]->SetSize(screenSize);
 	sprites_[1]->SetSize(screenSize);
+	if (finalTitle_) {
+		// 参考画像の左上寄りの位置に合わせ、透明な余白と画像の縦横比を保ちます。
+		const float side = (std::min)(screenSize.x * 0.42f, screenSize.y * 0.84f);
+		const float margin = (std::min)(screenSize.x, screenSize.y) * 0.025f;
+		finalTitle_->SetSize({ side, side });
+		finalTitle_->SetPosition({ screenSize.x * 0.16f + margin + side * 0.43f, screenSize.y * 0.015f + margin + side * 0.20f });
+	}
+	if (spacePrompt_) {
+		// 透明な余白を含む画像の比率を維持し、画面下中央へ配置します。
+		const float side = (std::min)(screenSize.x, screenSize.y) * 0.45f;
+		spacePrompt_->SetSize({ side, side });
+		spacePrompt_->SetPosition({ screenSize.x * 0.5f, screenSize.y * 0.86f });
+	}
 }
 
-// 読み込みに成功した画像を、導入Spriteと仮の3D監視画面へ同時に設定します。
+// 読み込みに成功した画像を、導入Spriteと監視カメラの画面材質へ同時に設定します。
 bool TitleObjectManager::SetTitleFrame(std::size_t frameIndex)
 {
 	static constexpr std::array<const char*, kTitleFrameCount> kFramePaths =
@@ -137,7 +179,9 @@ bool TitleObjectManager::SetTitleFrame(std::size_t frameIndex)
 		return false;
 	}
 	if (!normalObjects_.empty() && normalObjects_[0]) {
-		normalObjects_[0]->SetTextureOverride(texturePath);
+		if (!normalObjects_[0]->SetTextureOverrideForMaterial("newScene", texturePath)) {
+			return false;
+		}
 	}
 	ResizeTitleSprites();
 	return true;
@@ -217,6 +261,8 @@ void TitleObjectManager::ClearAdded()
 // GPU完了後にSceneから呼び、所有物と初期配置の境界をリセットします。
 void TitleObjectManager::Finalize()
 {
+	spacePrompt_.reset();
+	finalTitle_.reset();
 	sprites_.clear();
 	normalObjects_.clear();
 	animationObjects_.clear();

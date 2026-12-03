@@ -57,12 +57,18 @@ void StageReflectionRenderer::DrawOne(Context& context, size_t& reflectionUpdate
 		context.stageMapRuntime->UpdateCameraForDraw(&reflectionCamera);
 		context.stageMapRuntime->Draw();
 		if (context.carryableMirror) {
-			context.carryableMirror->GetObject().UpdateCameraForDraw(&reflectionCamera);
-			context.carryableMirror->GetObject().Draw();
+			context.carryableMirror->UpdateCameraForDraw(&reflectionCamera);
+			context.carryableMirror->Draw();
+		}
+		// 追加の手持ち鏡も反射Cameraに映します。
+		if (context.additionalCarryableMirrors) {
+			for (const auto& mirror : *context.additionalCarryableMirrors) {
+				if (mirror) { mirror->UpdateCameraForDraw(&reflectionCamera); mirror->Draw(); }
+			}
 		}
 		if (context.player) {
-			context.player->GetObject().UpdateCameraForDraw(&reflectionCamera);
-			context.player->GetObject().Draw();
+			context.player->UpdateCameraForDraw(&reflectionCamera);
+			context.player->Draw();
 		}
 		context.hazardLights->Draw(reflectionCamera);
 
@@ -88,16 +94,22 @@ void StageReflectionRenderer::RestoreMainCameraMatrices(const Context& context)
 	context.stageMapRuntime->UpdateCameraForDraw(context.activeCamera);
 	for (const std::unique_ptr<FixedMirror>& fixedMirror : *context.fixedMirrors) {
 		if (fixedMirror) {
-			fixedMirror->GetObject().UpdateCameraForDraw(context.activeCamera);
+			fixedMirror->UpdateCameraForDraw(context.activeCamera);
 		}
 	}
 	if (context.mirrorFloor) {
-		context.mirrorFloor->GetObject().UpdateCameraForDraw(context.activeCamera);
+		context.mirrorFloor->UpdateCameraForDraw(context.activeCamera);
 	}
 	if (context.carryableMirror) {
-		context.carryableMirror->GetObject().UpdateCameraForDraw(context.activeCamera);
+		context.carryableMirror->UpdateCameraForDraw(context.activeCamera);
+	}
+	// 追加の鏡も通常Cameraへ戻し、次の描画に反射行列を残しません。
+	if (context.additionalCarryableMirrors) {
+		for (const auto& mirror : *context.additionalCarryableMirrors) {
+			if (mirror) { mirror->UpdateCameraForDraw(context.activeCamera); }
+		}
 	}
 	if (context.player) {
-		context.player->GetObject().UpdateCameraForDraw(context.activeCamera);
+		context.player->UpdateCameraForDraw(context.activeCamera);
 	}
 }

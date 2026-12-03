@@ -1,5 +1,11 @@
 #include "StageHazardLights.h"
 
+// 共通ギミック更新から従来の反射・接触処理へ必要な値を渡します。
+void StageHazardLights::UpdateGimmick(const StageGimmickContext& context)
+{
+	Update(context.deltaTime, context.playerSphere, context.reflectSegments);
+}
+
 #include "Camera.h"
 #include "DirectXCommon.h"
 #include "LaserRenderer.h"
@@ -40,6 +46,21 @@ void StageHazardLights::SetStaticLights(std::vector<LaserSegment> lights)
 void StageHazardLights::SetOrbitCenter(const Vector3& center)
 {
 	orbitCenter_ = center;
+	movingLightPositions_.orbit = { { center.x, 0.0f, center.z } };
+}
+
+// 設置上限を超えた場合は以前の配置を維持し、描画されない危険Lightを防ぎます。
+bool StageHazardLights::SetMovingLightPositions(MovingLightPositions positions)
+{
+	if (positions.ceilingSweep.size() > kMaximumMovingLightsPerType ||
+		positions.horizontalMove.size() > kMaximumMovingLightsPerType ||
+		positions.bottomPulse.size() > kMaximumMovingLightsPerType ||
+		positions.orbit.size() > kMaximumMovingLightsPerType) {
+		return false;
+	}
+	if (!positions.orbit.empty()) { orbitCenter_ = positions.orbit.front(); }
+	movingLightPositions_ = std::move(positions);
+	return true;
 }
 
 // 各危険LightのRendererを作り、見えない光の判定だけが残らないよう失敗を返します。
@@ -61,11 +82,11 @@ bool StageHazardLights::Initialize(Engine::DirectXCommon* directXCommon)
 		renderer->SetBeamWidth(beamWidth);
 		return true;
 	};
-	if (!createRenderer(ceilingSweepRenderer_, { 0.95f, 0.20f, 1.00f, 1.0f }, 0.70f, 4) ||
-		!createRenderer(horizontalMoveRenderer_, { 1.00f, 0.82f, 0.10f, 1.0f }, 0.68f, 4) ||
-		!createRenderer(bottomPulseRenderer_, { 0.15f, 0.55f, 1.00f, 1.0f }, 0.78f, 4) ||
-		!createRenderer(bottomPulseWarningRenderer_, { 1.00f, 0.05f, 0.05f, 0.80f }, 2.40f, 1) ||
-		!createRenderer(orbitRenderer_, { 0.20f, 1.00f, 0.35f, 1.0f }, 0.74f, 12) ||
+	if (!createRenderer(ceilingSweepRenderer_, { 0.95f, 0.20f, 1.00f, 1.0f }, 0.70f, 16) ||
+		!createRenderer(horizontalMoveRenderer_, { 1.00f, 0.82f, 0.10f, 1.0f }, 0.68f, 16) ||
+		!createRenderer(bottomPulseRenderer_, { 0.15f, 0.55f, 1.00f, 1.0f }, 0.78f, 16) ||
+		!createRenderer(bottomPulseWarningRenderer_, { 1.00f, 0.05f, 0.05f, 0.80f }, 2.40f, 4) ||
+		!createRenderer(orbitRenderer_, { 0.20f, 1.00f, 0.35f, 1.0f }, 0.74f, 48) ||
 		!createRenderer(staticRenderer_, { 0.95f, 0.20f, 1.00f, 1.0f }, 0.70f, 64)) {
 		return false;
 	}
@@ -110,13 +131,11 @@ void StageHazardLights::Update(
 	};
 
 	// 1. 上の始点を固定し、床へ当たる先端だけを左右へ振るLightです。
-	const float ceilingEndOffset = std::sin(time_ * 1.30f) * ceilingSweepDistance_;
-	ceilingSweepSegments_ = {{
-		ceilingSweepStart_,
-		{ ceilingSweepStart_.x + ceilingEndOffset, -4.00f, ceilingSweepStart_.z },
-		false,
-		0,
-	}};
+	const float ceilingEndOffset = std::sin(time_ * 1.30f) * 5.0f;
+	ceilingSweepSegments_.clear();
+	for (const Vector3& start : movingLightPositions_.ceilingSweep) {
+		ceilingSweepSegments_.push_back({ start, { start.x + ceilingEndOffset, start.y - 8.25f, start.z }, false, 0 });
+	}
 
 	// 2. 三秒停止してから奥・手前へ往復する横一直線のLightです。
 	const float horizontalCycleTime = std::fmod(time_, kHorizontalCycleSeconds);
@@ -128,13 +147,12 @@ void StageHazardLights::Update(
 	} else if (horizontalCycleTime >= kHorizontalReturnStartSeconds) {
 		horizontalMoveProgress = 1.0f - easeInOutSine((horizontalCycleTime - kHorizontalReturnStartSeconds) / kHorizontalTravelSeconds);
 	}
-	const Vector3 horizontalStart = Lerp(horizontalMoveNearStart_, horizontalMoveFarStart_, horizontalMoveProgress);
-	horizontalMoveSegments_ = {{
-		horizontalStart,
-		{ horizontalStart.x - 14.0f, horizontalStart.y, horizontalStart.z },
-		false,
-		0,
-	}};
+	horizontalMoveSegments_.clear();
+	for (const Vector3& nearStart : movingLightPositions_.horizontalMove) {
+		const Vector3 farStart{ nearStart.x, nearStart.y, nearStart.z + 25.0f };
+		const Vector3 start = Lerp(nearStart, farStart, horizontalMoveProgress);
+		horizontalMoveSegments_.push_back({ start, { start.x - 14.0f, start.y, start.z }, false, 0 });
+	}
 
 	// 3. 下から出るLightは五秒表示・十秒停止、出現三秒前だけ床を赤く予告します。
 	const float bottomPulseCycleTime = std::fmod(time_, kBottomCycleSeconds);
@@ -142,16 +160,18 @@ void StageHazardLights::Update(
 	const bool isBottomPulseWarning = bottomPulseCycleTime >= kBottomWarningStartSeconds;
 	bottomPulseSegments_.clear();
 	bottomPulseWarningSegments_.clear();
-	if (isBottomPulseActive) {
-		bottomPulseSegments_.push_back({ bottomPulsePosition_, { bottomPulsePosition_.x, 4.50f, bottomPulsePosition_.z }, false, 0 });
-	}
-	if (isBottomPulseWarning) {
-		bottomPulseWarningSegments_.push_back({
-			{ bottomPulsePosition_.x - 1.40f, -1.96f, bottomPulsePosition_.z },
-			{ bottomPulsePosition_.x + 1.40f, -1.96f, bottomPulsePosition_.z },
-			false,
-			0,
-		});
+	for (const Vector3& position : movingLightPositions_.bottomPulse) {
+		if (isBottomPulseActive) {
+			bottomPulseSegments_.push_back({ position, { position.x, position.y + 6.48f, position.z }, false, 0 });
+		}
+		if (isBottomPulseWarning) {
+			bottomPulseWarningSegments_.push_back({
+				{ position.x - 1.40f, position.y + 0.02f, position.z },
+				{ position.x + 1.40f, position.y + 0.02f, position.z },
+				false,
+				0,
+			});
+		}
 	}
 
 	// 4. 三本の上向きLightを回転しながら広げたり閉じたりさせます。
@@ -167,14 +187,16 @@ void StageHazardLights::Update(
 	}
 	orbitSegments_.clear();
 	const float orbitBaseAngle = time_ * 1.80f;
-	for (int lightIndex = 0; lightIndex < 3; ++lightIndex) {
-		const float angle = orbitBaseAngle + std::numbers::pi_v<float> * 2.0f * static_cast<float>(lightIndex) / 3.0f;
-		const Vector3 orbitPosition{
-			orbitCenter_.x + std::cos(angle) * orbitRadius,
-			4.50f,
-			orbitCenter_.z + std::sin(angle) * orbitRadius,
-		};
-		orbitSegments_.push_back({ orbitPosition, { orbitPosition.x, -4.00f, orbitPosition.z }, false, 0 });
+	for (const Vector3& center : movingLightPositions_.orbit) {
+		for (int lightIndex = 0; lightIndex < 3; ++lightIndex) {
+			const float angle = orbitBaseAngle + std::numbers::pi_v<float> * 2.0f * static_cast<float>(lightIndex) / 3.0f;
+			const Vector3 position{
+				center.x + std::cos(angle) * orbitRadius,
+				center.y + 4.50f,
+				center.z + std::sin(angle) * orbitRadius,
+			};
+			orbitSegments_.push_back({ position, { position.x, center.y - 4.00f, position.z }, false, 0 });
+		}
 	}
 
 	// JSON由来の固定Lightも、動くLightと同じ反射処理と接触判定を通します。
@@ -204,6 +226,17 @@ void StageHazardLights::Update(
 		isHitBySegments(staticSegments_);
 }
 
+// 固定鏡がないStageでは旧来のStage1専用Lightを出さず、JSONで設置した光だけを更新します。
+void StageHazardLights::UpdateStaticOnly(const Sphere* playerSphere, const ReflectSegments& reflectSegments)
+{
+	ceilingSweepSegments_.clear();
+	horizontalMoveSegments_.clear();
+	bottomPulseSegments_.clear();
+	bottomPulseWarningSegments_.clear();
+	orbitSegments_.clear();
+	staticSegments_ = reflectSegments ? reflectSegments(staticLightSources_) : staticLightSources_;
+	isPlayerHit_ = playerSphere && Laser::IsAnySegmentHitSphere(staticSegments_, *playerSphere, kCollisionPadding);
+}
 // 見えている危険Lightだけを対象とし、出現前の予告線でスイッチを動かしません。
 bool StageHazardLights::IsHitSphere(const Sphere& sphere) const
 {

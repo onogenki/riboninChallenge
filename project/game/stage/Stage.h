@@ -29,8 +29,8 @@ class CarryableMirror;
 class FixedMirror;
 class Player;
 namespace Engine { class SkyBox; }
-class StageTitleOverlay;
 class StagePauseOverlay;
+class StagePauseMode;
 class StageContactShadowRenderer;
 class StagePlayerGlow;
 namespace Engine { class CameraManager; }
@@ -43,8 +43,7 @@ class Stage : public BaseScene
 public:
 	// 前方宣言した所有型を安全に生成するため、実装はStage.cppに置きます。
 	// @param initialStageId 最初に読み込むStage番号です。現在の通常起動では1を使います。
-	// @param startsWithTemporaryTitle trueなら本編のPause案内に代えて仮Title案内を所有します。
-	explicit Stage(int initialStageId = 1, bool startsWithTemporaryTitle = false);
+	explicit Stage(int initialStageId = 1);
 	// 前方宣言した所有型を安全に破棄するため、実装はStage.cppに置きます。
 	~Stage() override;
 
@@ -61,7 +60,7 @@ public:
 	bool IsReadyForTransition() const override { return isStageReady_; }
 	// Stage変更を次のUpdateへ予約します。ここではJSON・CSVを読み込みません。
 	// @param stageId ファイル名が定義された1〜5の番号です。現時点で完成データがあるのは1だけです。
-	// @return 仮Titleでなく、番号の予約を受け付けた時だけtrueです。読込成功は示しません。
+	// @return 番号の予約を受け付けた時だけtrueです。読込成功は示しません。
 	bool RequestStage(int stageId);
 	// @return 読込が確定したStage IDです。予約中の番号は含みません。
 	int GetStageId() const { return stageMapRepository_.GetStageId(); }
@@ -101,10 +100,16 @@ private:
 
 	// Tabで停止し、停止中のBackspace・その他のキーを一か所で判定します。
 	bool UpdatePauseState();
+	// 入力案内や描画が通常プレイ中だけ必要かを、現在の状態へ問い合わせます。
+	bool IsPausePlaying() const;
 	// Colliderを同期し、Game Viewでだけ開始演出・自動確認・Player入力を進めます。
 	bool UpdateStagePlayer(float deltaTime);
 	// 接触後の一秒だけPlayerを上昇・透過させ、復帰かGame Overを決定します。
 	void UpdateLightDeath(float deltaTime);
+	// HPを保ち、Playerと仕掛けを中間地点からやり直します。
+	bool RestartFromCheckpoint();
+	// 中間地点への到達を一度だけ記録し、鏡の復帰位置も更新します。
+	void UpdateCheckpoint();
 	// くぼみの光へ入った時にクリア演出を始め、白画面の完成後にScene切替を予約します。
 	void UpdateGoal();
 	// 通常Cameraを各鏡面で反転し、反射Cameraの位置と回転を更新します。
@@ -113,6 +118,19 @@ private:
 
 	// 持てる鏡の拾う・置く処理を更新します。Laser・Switch・Doorの規則はStageLightPuzzleが更新します。
 	void UpdateMirrorGameplay();
+	// 置かれた携帯鏡の位置へ、下から上へ動く目印の粒子を発生させます。
+	void UpdateCarryMirrorParticles(float deltaTime);
+	// 近くで操作した鏡を選び、その鏡固有の復帰位置も一緒に保ちます。
+	void SelectCarryableMirrorForInteraction();
+	// Eの短押しと長押しを区別し、通常の拾う・置く操作を渡してよいか返します。
+	bool UpdateMirrorInteraction(bool pressed, bool held, float deltaTime);
+	// 床に立てて壁へ埋まらない鏡の近くを探し、見つかった時だけPlayerを移動します。
+	bool TryWarpToMirror();
+	// ワープ後の停止時間を進め、現在のFrameが停止中か返します。
+	bool AdvanceMirrorWarpLock(float deltaTime);
+	// 候補探索と実際の移動を分け、壁のある配置も安全に確認できます。
+	bool FindMirrorWarpPosition(const std::vector<MyMath::OBB>& solids, Vector3& result,
+		const CarryableMirror* target = nullptr) const;
 	// 固定鏡・持てる鏡・鏡床を、Laserが反射できるMirror一覧として返します。
 	std::vector<const Mirror*> GetLaserReflectors() const;
 	// JSONで指定した、スイッチで回る鏡だけを返します。
@@ -164,7 +182,7 @@ private:
 
 	// 床・発射装置・Switch・Doorを所有し、通常画面と鏡の反射描画へ一覧を貸します。
 	Engine::Object3dCollection sceneObjects_{};
-	// 仮Titleと本編が同じ夜空を使い、Scene終了時にSkyBoxを解放します。
+	// Stageの夜空を所有し、Scene終了時にSkyBoxを解放します。
 	std::unique_ptr<Engine::SkyBox> skyBox_;
 	// Playerと立っている鏡の床影だけを所有し、通常モデルや床の材質は変更しません。
 	std::unique_ptr<StageContactShadowRenderer> contactShadows_;
@@ -185,6 +203,20 @@ private:
 	size_t reflectionUpdateCursor_ = 0;
 	// 景色は映さず、PlayerがEキーで持ち運べるレーザー反射用の小型鏡です。
 	std::unique_ptr<CarryableMirror> carryableMirror_;
+	// 追加の鏡も別々に所有し、最後に手放した鏡だけをワープ先として覚えます。
+	std::vector<std::unique_ptr<CarryableMirror>> additionalCarryableMirrors_;
+	CarryableMirror* lastDroppedMirror_ = nullptr;
+	// JSON上の名前を各鏡と一緒に保ち、持ち替えや再読込でも対応を混同しません。
+	std::string carryableMirrorName_;
+	std::vector<std::string> additionalCarryableMirrorNames_;
+	// 鏡を離れている時に始めたE長押しだけをワープ操作として数えます。
+	float mirrorWarpHoldSeconds_ = 0.0f;
+	bool mirrorWarpHoldEligible_ = false;
+	// ワープ直後の操作停止とLight・Goal無効時間です。
+	float mirrorWarpLockRemaining_ = 0.0f;
+	// 目印の粒子を少量ずつ鏡の幅全体に巡回させます。
+	float mirrorParticleTimer_ = 0.0f;
+	unsigned int mirrorParticleStep_ = 0;
 	// ---------- Laserの状態 ----------
 
 	// 光を受けるSwitchとDoorの進行状態を所有するStage専用ギミックです。
@@ -192,6 +224,8 @@ private:
 	// ---------- 時間制御で動く危険Light ----------
 	// 危険Lightの軌道・反射後線分・Player接触・描画をまとめるStage固有ギミックです。
 	StageHazardLights hazardLights_{};
+	// 旧マップと明示配置の更新方法を分け、鏡がないStageにも指定された光だけを出します。
+	bool hasExplicitMovingLights_ = false;
 	// Player周囲のAABBと反射後Light線分から、個体別の接近予兆だけを更新します。
 	StageLightWarning stageLightWarning_{};
 	// ---------- Light PuzzleのSwitchとDoor ----------
@@ -210,6 +244,23 @@ private:
 	Vector3 stagePlayerStartPosition_{ 0.0f, -1.18f, 5.0f };
 	// PlayerStartが選択中StageのJSONに書かれていた時だけtrueになります。
 	bool hasStagePlayerStart_ = false;
+	// 中間地点はStage中だけ保持し、再開始や別Stageへは持ち越しません。
+	struct CheckpointPlacement
+	{
+		std::string name;
+		Vector3 position{};
+		std::vector<std::string> mirrorNames;
+		std::vector<Vector3> mirrorPositions;
+	};
+	// JSON順の到達地点と各鏡の復帰位置を、Stageが所有します。
+	std::vector<CheckpointPlacement> checkpoints_;
+	int activeCheckpointIndex_ = -1;
+	bool hasCheckpoint_ = false;
+	bool checkpointReached_ = false;
+	Vector3 checkpointPosition_{};
+	Vector3 checkpointMirrorPosition_{};
+	std::vector<Vector3> additionalCheckpointMirrorPositions_;
+	float checkpointRadius_ = 2.0f;
 	// 危険Lightに触れた回数と一秒の消失演出は、このStage専用部品が所有します。
 	StageLightDeath lightDeath_{};
 	// ゴール専用の光・台座の接地・上昇・白い画面を所有します。
@@ -226,18 +277,15 @@ private:
 	std::unique_ptr<Engine::CameraController> cameraController_;
 	// 本編開始時だけPlayerとCameraを動かす、開始演出の操作役です。
 	std::unique_ptr<StageStart> stageStart_;
-	// 本編Cameraの開始位置を保存し、Title中だけ同じmainCameraを固定視点へ動かします。
-	const bool startsWithTemporaryTitle_ = false;
 	// 必須モデル・マップ・PlayerがそろうまではUpdateとDrawを行いません。
 	bool isStageReady_ = false;
-	bool isTemporaryTitleActive_ = false;
-	// 三つの排他的な状態だけを持ち、停止とScene切替中の入力を混同しません。
-	enum class PauseState { kPlaying, kPaused, kLeavingToStageSelect };
-	PauseState pauseState_ = PauseState::kPlaying;
+	// 状態オブジェクトは共有の固定インスタンスであり、Stageは現在状態だけを参照します。
+	const StagePauseMode* pauseState_ = nullptr;
+	// Pause項目を上から続ける・やり直す・セレクトへ戻るの順で管理します。
+	int pauseSelection_ = 0;
 	Vector3 stageStartGameplayCameraPosition_{};
 	Vector3 stageStartGameplayCameraRotate_{};
-	std::unique_ptr<StageTitleOverlay> stageTitleOverlay_;
-	// 本編だけが持つTab・Pause案内です。仮TitleのSpriteとは寿命と表示条件を分けます。
+	// StageのHP・Tab・Pause案内を所有します。
 	std::unique_ptr<StagePauseOverlay> stagePauseOverlay_;
 	// 選択中StageのJSONにあるstage_startから読み込む、開始演出の調整値です。
 	StageStart::Settings stageStartSettings_{};

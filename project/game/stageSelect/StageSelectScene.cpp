@@ -46,7 +46,7 @@ void StageSelectScene::Initialize()
 	isReady_ = true;
 }
 
-// 夜空と案内を更新し、BackspaceはTitle、Enterは本編へ一度だけ遷移させます。
+// 夜空と案内を更新し、BackspaceはTitle、Spaceは本編へ一度だけ遷移させます。
 void StageSelectScene::Update()
 {
 	if (!isReady_) {
@@ -63,7 +63,7 @@ void StageSelectScene::Update()
 		Engine::Input* input = Engine::Input::GetInstance();
 		if (input->TriggerKey(DIK_BACK)) {
 			Engine::SceneManager::GetInstance()->ChangeSceneWithFade("TITLE");
-		} else if (input->TriggerKey(DIK_RETURN)) {
+		} else if (input->TriggerKey(DIK_SPACE)) {
 			Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE1");
 		}
 	}

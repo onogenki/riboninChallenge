@@ -29,6 +29,8 @@ public:
 		StageMapRuntime* stageMapRuntime = nullptr;
 		// DoorモデルがあるStageだけtrueにします。
 		bool hasLightDoor = false;
+		// 追加された手持ち鏡のうち、置かれたものを壁判定へ含めます。
+		const std::vector<std::unique_ptr<CarryableMirror>>* additionalCarryableMirrors = nullptr;
 	};
 
 	// Stageの現在のTransformとPuzzle状態から、Player用・Light遮蔽用のOBB一覧を作り直します。

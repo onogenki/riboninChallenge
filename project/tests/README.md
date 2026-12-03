@@ -20,7 +20,7 @@ MSBuild project/tests/AudioApiSmoke.vcxproj /m /p:Configuration=Debug /p:Platfor
 
 ## 通常起動のScene順
 
-`RIBONIN_CHALLENGE_STARTUP_ROUTE_SMOKE=1`は撮影・録画をせず、最初の`Loading → TITLE`に続き、テスト自身がフェード付きで`STAGE_SELECT → STAGE1`へのScene切替を予約して各SceneのDrawを確認します。予約前には未登録名と`LOADING`自身を行き先に指定して拒否され、白画面への切替も予約されないことを確認します。`RIBONIN_CHALLENGE_START_SCENE`は指定しません。このSmokeはEnterキーやポーズ中のBackspaceキーを実際に押す経路は通りません。
+`RIBONIN_CHALLENGE_STARTUP_ROUTE_SMOKE=1`はTitleの2D導入・監視画面・最終停止画面を撮影し、最初の`Loading → TITLE`に続き、テスト自身がフェード付きで`STAGE_SELECT → STAGE1`へのScene切替を予約して各SceneのDrawを確認します。予約前には未登録名と`LOADING`自身を行き先に指定して拒否され、白画面への切替も予約されないことを確認します。`RIBONIN_CHALLENGE_START_SCENE`は指定しません。Development / DebugではStage1に入ってから6秒以上進め、開始演出後にInspectorが実際に選択されていることも確認します。`RIBONIN_CHALLENGE_TITLE_SKIP_SMOKE=1`を併用すると、Development / DebugではSpaceとBackspaceの入力状態をテスト用に1フレーム注入し、Title → Stage Select → TitleのスキップとStage1への遷移を通常の入力判定を通して確認します。物理キーボードやポーズ中の入力は確認しません。Releaseではスキップ関数とScene切替を直接呼びます。
 
 ```powershell
 # projectフォルダを作業ディレクトリとして、Release版のScene描画順を確認します。
@@ -30,12 +30,15 @@ Remove-Item Env:RIBONIN_CHALLENGE_STARTUP_ROUTE_SMOKE
 Get-Content logs/startup_route_smoke.log
 ```
 
-ログの`SUCCESS`と、3回のLoading・Title・StageSelect・Stage1のDraw回数が1以上であることを確認します。これはSceneManagerの切替順のテストで、白フェードの見た目、Enter入力、同じScene内の登場演出、マウス操作は保証しません。
+ログの`SUCCESS`と、3回のLoading・Title・StageSelect・Stage1のDraw回数が1以上であることを確認します。`titleIntroCapture`・`titleHoldCapture`・`titleStopCapture`に出力された画像を開き、2D導入、監視画面の停止中、下降後の見た目を確認します。これはSceneManagerの切替順のテストで、白フェードの見た目、Space入力、同じScene内の登場演出、マウス操作は保証しません。
 
 ## 撮影Smokeの対応構成
 
 `RIBONIN_CHALLENGE_CAPTURE_SMOKE=1`による写真・録画テストは`USE_IMGUI`付きのDebug／Development構成だけに対応します。Releaseで指定した場合は待ち続けず、`logs/capture_manager_smoke.log`へ非対応の`FAILURE`を残して終了します。Releaseの画面確認にはこのSmokeを成功の根拠に使わないでください。
 
+## 素材棚の読み込み失敗と優先順位
+
+`RIBONIN_CHALLENGE_START_SCENE=DEBUG` と `RIBONIN_CHALLENGE_DEBUG_UI_SMOKE=1` の自動確認では、存在しない検証用画像を2件使い、選択した画像が先に準備されること、失敗した画像が読み込み成功やTexture登録として扱われないことを調べます。その後、実際に読める画像とモデルのプレビュー・追加も確認します。検証用のファイルは作成しません。破損画像をテストする時は、実際のプロジェクト素材を変更せず、別の作業ディレクトリに置いたコピーを使ってください。
 ## 通常モデルとAnimationモデルの描画確認
 
 既存のゲーム内テスト`RIBONIN_CHALLENGE_DEBUG_UI_SMOKE=walk-scene`は、Debug Sceneへwalk.gltfを棚と同じ経路で追加し、30回・90回更新後のGame ViewをBMPへ保存して終了します。起動Sceneには`RIBONIN_CHALLENGE_START_SCENE=DEBUG`を指定します。環境変数は検証用プロセスだけに指定し、検証後は元に戻してください。
@@ -63,9 +66,20 @@ Remove-Item Env:RIBONIN_CHALLENGE_START_SCENE,Env:RIBONIN_CHALLENGE_DEBUG_UI_SMO
 `LevelApiSmoke.vcxproj`は、`MapChipField`・`MapChipRegistry`・`StageMapChipFactory`と`LevelLoader`を確認する独立プロジェクトです。JSONの型検査と照明のEngine／Blender座標での保存・再読込には専用の一時フォルダを使い、ゲーム本体のSceneや保存中のstage1.jsonは変更しません。
 
 ```powershell
-# Debugと同じ手順でDevelopmentにも切り替えられます。
+# リポジトリ直下からビルドします。DebugはDevelopmentにも変更できます。
 MSBuild project/tests/LevelApiSmoke.vcxproj /m /p:Configuration=Debug /p:Platform=x64
-./generated/tests/Debug/LevelApiSmoke.exe
+# resources/levels と resources/maps を持つコピー用フォルダへ移動して実行します。
+# 実際のステージデータを変更しないため、project/resources のコピーを使ってください。
+$copyDirectory = 'C:\path\to\test-copy' # resourcesフォルダをコピーした場所に変更
+$repositoryDirectory = (Get-Location).Path
+Set-Location $copyDirectory
+& (Join-Path $repositoryDirectory 'generated/tests/Debug/LevelApiSmoke.exe')
 ```
 
-空欄の列番号、P/E/B/G/C/Lの登録別実行、B0とB1の区別、未登録番号の無視、B0の1×1×1 Colliderと座標を確認します。さらに、Editorが変更する入れ子のPlayerStartとStageが読むPlayerStartが同じ元データであること、Stage ID 1〜5のJSON/CSV対応、無効IDでの選択保持と切替予約の一度だけの消費を確認します。これは対応表と配置データのテストです。Stage1でE0などの敵・ギミックが表示される証拠ではありません。
+空欄の列番号、P/E/B/G/C/Lの登録別実行、B0とB1の区別、未登録番号の無視、B0の1×1×1 Colliderと座標を確認します。 4種類の動く危険ライトの種類・名前・座標と設定情報がJSON保存後の再読込で保たれることも確認します。さらに、Editorが変更する入れ子のPlayerStartとStageが読むPlayerStartが同じ元データであること、Stage ID 1〜5のJSON/CSV対応、無効IDでの選択保持と切替予約の一度だけの消費を確認します。これは対応表と配置データのテストです。Stage1でE0などの敵・ギミックが表示される証拠ではありません。
+
+## Stage1 のゲーム処理と編集の自動確認
+
+`RIBONIN_CHALLENGE_START_SCENE=STAGE1` と `RIBONIN_CHALLENGE_STAGE1_GAMEPLAY_SMOKE=1` を指定すると、Stage1 のゲーム処理と編集操作を自動確認し、`logs/stage1_gameplay_smoke.log` に結果を記録して終了します。鏡の操作・復帰、ライトの反射、ポーズ、編集対象やマップ編集の一部を検証します。ギズモの処理は、模擬した反映失敗時に中間地点と鏡の復帰位置が戻ること、および正常時に両方が同じ分だけ移動することを確認します。 危険ライトは4種類それぞれの実際の光線とPlayerの接触、複数配置、種類ごとの上限超過時の保護も検証します。
+
+検証は一時的にゲーム状態や編集データを操作するため、ゲーム本体の `resources/levels` を使わず、マップのコピーと独立したログ・撮影先を用意して実行してください。ログの `SUCCESS` と終了コード0を確認します。これは自動処理の検証であり、F5からのキー操作や各画面の見た目の確認を代替しません。

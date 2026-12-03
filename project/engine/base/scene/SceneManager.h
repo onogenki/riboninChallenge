@@ -47,6 +47,9 @@ public:
 	void FinalizeCurrentScene();
 
 	// 現在または予約中のScene名を、Managerが保持している間だけ参照で返します。
+	// SceneはManagerが所有し、参照先はScene切替までのみ有効です。
+	BaseScene* GetCurrentScene() { return scene_.get(); }
+	const BaseScene* GetCurrentScene() const { return scene_.get(); }
 	const std::string& GetCurrentSceneName() const { return currentSceneName_; }
 	const std::string& GetPendingSceneName() const { return pendingSceneName_; }
 	// Factoryが登録したScene名一覧を借りて返し、Factoryがなければ空一覧を返します。

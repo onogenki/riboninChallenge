@@ -48,6 +48,15 @@ void StageCollisionWorld::Rebuild(const Context& context)
 		solidObbs_.push_back(context.carryableMirror->GetObb());
 	}
 
+	// 追加された鏡も、所持していないものだけを個別の障害物にします。
+	if (context.additionalCarryableMirrors) {
+		for (const auto& mirror : *context.additionalCarryableMirrors) {
+			if (mirror && !mirror->IsCarried() && mirror->GetCollider().IsEnabled() &&
+				!mirror->GetCollider().IsTrigger()) {
+				solidObbs_.push_back(mirror->GetObb());
+			}
+		}
+	}
 	if (context.stageMapRuntime) {
 		context.stageMapRuntime->SyncColliders();
 		// 同期後は配置物の一覧を変更せず、判定に必要な情報だけを読み取ります。

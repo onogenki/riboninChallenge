@@ -5,12 +5,31 @@
 #include "MyMath.h"
 #include "ModelManager.h"
 #include "Object3dFactory.h"
+#include "Object3dRenderContext.h"
 #include <algorithm>
 #include <cmath>
 #include <dinput.h>
 #include <numbers>
 
 using namespace MyMath;
+
+// SceneのCameraとLightを所有モデルへ反映し、Colliderの位置を外部から変更させません。
+void Player::PrepareRender(const Object3dRenderContext& context)
+{
+	context.UpdateObject(object_);
+}
+
+// 鏡の反射描画と通常描画で使う視点を、所有モデルにだけ切り替えます。
+void Player::UpdateCameraForDraw(Engine::Camera* camera)
+{
+	object_.UpdateCameraForDraw(camera);
+}
+
+// 描画対象はPlayerが所有したまま、Rendererから描画だけを依頼できます。
+void Player::Draw()
+{
+	object_.Draw();
+}
 
 namespace
 {
@@ -21,6 +40,96 @@ namespace
 	constexpr float kMovingFloatPeriod = 1.45f;
 	constexpr float kFloatBlendSpeed = 8.0f;
 	constexpr float kNormalSpecularBoost = 0.70f;
+}
+
+// 当たり判定の接地結果と鏡の構えから次の行動状態を選び、速度とジャンプ規則を委譲します。
+class Player::MovementState
+{
+public:
+	virtual ~MovementState() = default;
+	virtual float MoveSpeed(const Player& player, const Vector3& direction) const = 0;
+	virtual bool CanJump() const = 0;
+	virtual bool CanTurn() const = 0;
+	virtual float JumpRate(const Player& player) const = 0;
+	// 状態ごとの移動・向き・ジャンプ規則を使い、物理計算の前に入力を反映します。
+	virtual bool Update(Player& player, float deltaTime, bool jumpPressed) const
+	{
+		if (Length(player.moveDirection_) > 0.0f) {
+			player.moveDirection_ = Normalize(player.moveDirection_);
+			const float speed = MoveSpeed(player, player.moveDirection_);
+			player.position_.x += player.moveDirection_.x * speed * deltaTime;
+			player.position_.z += player.moveDirection_.z * speed * deltaTime;
+			if (CanTurn()) {
+				player.facingYaw_ = std::atan2(player.moveDirection_.x, player.moveDirection_.z);
+				player.object_.SetRotate({ player.object_.GetRotate().x, player.facingYaw_, 0.0f });
+			}
+		}
+		const bool jumped = CanJump() && jumpPressed;
+		if (jumped) {
+			player.velocity_.y = player.movementSettings_.jumpSpeed * JumpRate(player);
+			player.isGrounded_ = false;
+		}
+		return jumped;
+	}
+	// 物理判定と入力の結果は組み合わせ可能なため、四種類の状態へ遷移します。
+	const MovementState& Next(bool grounded, bool guarding) const
+	{
+		if (grounded) {
+			return guarding ? GroundGuard() : GroundMovement();
+		}
+		return guarding ? AirGuard() : AirMovement();
+	}
+};
+
+class Player::GroundMovementState final : public MovementState
+{
+public:
+	float MoveSpeed(const Player& player, const Vector3& direction) const override { return player.GetNormalMoveSpeed(direction); }
+	bool CanJump() const override { return true; }
+	bool CanTurn() const override { return true; }
+	float JumpRate(const Player&) const override { return 1.0f; }
+};
+class Player::AirMovementState final : public MovementState
+{
+public:
+	float MoveSpeed(const Player& player, const Vector3& direction) const override { return player.GetNormalMoveSpeed(direction); }
+	bool CanJump() const override { return false; }
+	bool CanTurn() const override { return true; }
+	float JumpRate(const Player&) const override { return 1.0f; }
+};
+class Player::GroundGuardState final : public MovementState
+{
+public:
+	float MoveSpeed(const Player& player, const Vector3&) const override
+	{
+		return player.movementSettings_.moveSpeed * player.movementSettings_.mirrorGuardMoveSpeedRate;
+	}
+	bool CanJump() const override { return true; }
+	bool CanTurn() const override { return false; }
+	float JumpRate(const Player& player) const override { return player.movementSettings_.mirrorGuardJumpSpeedRate; }
+};
+class Player::AirGuardState final : public MovementState
+{
+public:
+	float MoveSpeed(const Player& player, const Vector3&) const override
+	{
+		return player.movementSettings_.moveSpeed * player.movementSettings_.mirrorGuardMoveSpeedRate;
+	}
+	bool CanJump() const override { return false; }
+	bool CanTurn() const override { return false; }
+	float JumpRate(const Player& player) const override { return player.movementSettings_.mirrorGuardJumpSpeedRate; }
+};
+
+const Player::MovementState& Player::GroundMovement() { static const GroundMovementState state; return state; }
+const Player::MovementState& Player::AirMovement() { static const AirMovementState state; return state; }
+const Player::MovementState& Player::GroundGuard() { static const GroundGuardState state; return state; }
+const Player::MovementState& Player::AirGuard() { static const AirGuardState state; return state; }
+
+// 現在向いている方向への移動だけ、従来どおり少し速くします。
+float Player::GetNormalMoveSpeed(const Vector3& direction) const
+{
+	const Vector3 facingForward{ std::sin(facingYaw_), 0.0f, std::cos(facingYaw_) };
+	return movementSettings_.moveSpeed * (Dot(facingForward, direction) > 0.85f ? 1.12f : 1.0f);
 }
 
 // PlayerのOBJを元の大きさで表示し、体を囲む球Colliderをモデル原点からずらして作ります。
@@ -225,6 +334,11 @@ void Player::UpdateWithControl(
 	const Vector3& cameraForward,
 	const ControlInput& controlInput)
 {
+	// 前フレームの接地と現在の構えから、このフレームの行動規則を選びます。
+	if (!movementState_) {
+		movementState_ = &AirMovement();
+	}
+	movementState_ = &movementState_->Next(isGrounded_, isMirrorGuardMode_);
 	// 斜め移動や入力相殺より先に見た目を選び、A+Dでは右を優先します。
 	UpdateFacingModel(controlInput);
 	const float forwardInput = std::clamp(controlInput.forward, -1.0f, 1.0f);
@@ -245,37 +359,8 @@ void Player::UpdateWithControl(
 		forwardOnGround.z * forwardInput + rightOnGround.z * rightInput,
 	};
 
-	// 斜め移動だけ速くならないよう、方向だけを正規化する
-	if (Length(moveDirection_) > 0.0f) {
-		moveDirection_ = Normalize(moveDirection_);
-		// 構え中は盾を構えたまま歩くように移動を遅くします。
-		float currentMoveSpeed = movementSettings_.moveSpeed;
-		if (isMirrorGuardMode_) {
-			currentMoveSpeed *= movementSettings_.mirrorGuardMoveSpeedRate;
-		} else {
-			// 既に向いている前方へ進む時だけ、少しだけ歩行を速くします。
-			const Vector3 facingForward{ std::sin(facingYaw_), 0.0f, std::cos(facingYaw_) };
-			if (Dot(facingForward, moveDirection_) > 0.85f) {
-				currentMoveSpeed *= 1.12f;
-			}
-		}
-		position_.x += moveDirection_.x * currentMoveSpeed * deltaTime;
-		position_.z += moveDirection_.z * currentMoveSpeed * deltaTime;
-
-		// 構えていない時だけ進行方向へ向け、鏡の水平持ちで付けた体の傾きは保ちます。
-		if (!isMirrorGuardMode_) {
-			facingYaw_ = std::atan2(moveDirection_.x, moveDirection_.z);
-			object_.SetRotate({ object_.GetRotate().x, facingYaw_, 0.0f });
-		}
-	}
-
-	//床に立っているときだけ、Spaceで上向きの速さを与える
-	const bool jumpedThisFrame = isGrounded_ && controlInput.jumpPressed;
-	if (jumpedThisFrame) {
-		velocity_.y = movementSettings_.jumpSpeed *
-			(isMirrorGuardMode_ ? movementSettings_.mirrorGuardJumpSpeedRate : 1.0f);
-		isGrounded_ = false;
-	}
+	// 水平移動とジャンプの判断は現在の状態へ委譲し、重力・衝突は共通で処理します。
+	const bool jumpedThisFrame = movementState_->Update(*this, deltaTime, controlInput.jumpPressed);
 
 	//重力で毎フレームのY方向の速さを変化させ、位置へ反映する
 	velocity_.y += movementSettings_.gravity * deltaTime;

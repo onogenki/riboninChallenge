@@ -3,6 +3,7 @@
 #include <string>
 #include <unordered_map>
 #include <filesystem>
+#include <vector>
 #include <dxgi1_6.h>
 
 #include "externals/DirectXTex/d3dx12.h"
@@ -39,6 +40,12 @@ public:
 	void UpdateHotReload();
 	// 保存時刻に関係なく、現在読み込み済みの全Textureを再読込します。
 	void ReloadAllLoadedTextures();
+	// 強制Reloadを登録時点の一覧で予約し、UpdateHotReloadが1フレームに1枚ずつ処理します。
+	bool RequestReloadAllLoadedTextures();
+	bool IsReloadQueued() const { return reloadIndex_ < reloadQueue_.size(); }
+	size_t GetReloadCompletedCount() const { return reloadIndex_; }
+	size_t GetReloadTotalCount() const { return reloadQueue_.size(); }
+	size_t GetReloadFailureCount() const { return reloadFailureCount_; }
 
 	// @brief 登録済みTextureの寸法・形式を借りて返します。取得だけでは登録しません。
 	// @param filePath LoadTextureがtrueを返した画像パスです。
@@ -83,10 +90,14 @@ private:
 	// 画像読込・GPU転送・SRV作成をまとめ、初回読込と再読込で共有します。
 	bool CreateTextureData(const std::string& filePath, TextureData& textureData, bool allocateSrv);
 	// 既存のSRV番号を保って再読込し、成功時だけ登録内容を差し替えます。
-	void ReloadTexture(const std::string& filePath, TextureData& textureData);
+	bool ReloadTexture(const std::string& filePath, TextureData& textureData);
 
 	//テクスチャデータ
 	std::unordered_map<std::string, TextureData> textureDatas_;
+	// Iteratorではなく名前を保存し、処理中の新規画像登録でも予約が壊れないようにします。
+	std::vector<std::string> reloadQueue_;
+	size_t reloadIndex_ = 0;
+	size_t reloadFailureCount_ = 0;
 
 };
 } // namespace Engine

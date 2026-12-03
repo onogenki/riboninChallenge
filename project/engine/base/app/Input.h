@@ -33,16 +33,26 @@ public:
 
 	void Update();
 
+	// 物理状態の取得は続け、Reload中の操作だけをゲームへ渡さないようにします。
+	void SetInteractionBlocked(bool blocked) { interactionBlocked_ = blocked; }
+	bool IsInteractionBlocked() const { return interactionBlocked_; }
+
 	bool PushKey(BYTE keyNumber);
 	bool TriggerKey(BYTE keyNumber);
+#ifdef USE_IMGUI
+	// 自動確認だけが次の更新に一度だけ押下を渡し、通常のTrigger判定を検証します。
+	void QueueSmokeKey(BYTE keyNumber) { smokeKey_ = keyNumber; smokeKeyQueued_ = true; }
+#endif
 	// 除外キー以外の新しい押下が一つでもあるか、ポーズ解除用に調べます。
 	bool TriggerAnyKeyExcept(BYTE excludedKey) const;
+	// マウス移動を含めるかを選び、押し続け・クリック・パッド操作を判定します。
+	bool IsAnyInputActive(bool includeMouseMovement = true) const;
 
 	// マウス
 	// フレームで取得した移動量を返し、Camera操作とUI判定で同じ値を使います。
-	LONG GetMouseX() const { return mouseState_.lX; }
-	LONG GetMouseY() const { return mouseState_.lY; }
-	LONG GetMouseWheel() const { return mouseState_.lZ; }
+	LONG GetMouseX() const { return interactionBlocked_ ? 0 : mouseState_.lX; }
+	LONG GetMouseY() const { return interactionBlocked_ ? 0 : mouseState_.lY; }
+	LONG GetMouseWheel() const { return interactionBlocked_ ? 0 : mouseState_.lZ; }
 	// Windowsのクライアント座標を返し、Game View内の判定に使います。
 	Vector2 GetMouseScreen() const {
 		return Vector2{
@@ -65,6 +75,11 @@ static_cast<float>(mouseScreenY_)
 	InputDevice GetCurrentDevice() const { return currentDevice_; }
 
 private:
+	bool interactionBlocked_ = false;
+#ifdef USE_IMGUI
+	BYTE smokeKey_ = 0;
+	bool smokeKeyQueued_ = false;
+#endif
 	// シングルトンインスタンス
 	static std::unique_ptr <Input> instance_;
 
@@ -94,6 +109,8 @@ private:
 	std::vector<ComPtr<IDirectInputDevice8>> gamepads_;
 	std::vector<DIJOYSTATE> padStates_;
 	std::vector<DIJOYSTATE> padStatesPre_;
+	// 取得失敗を十字キー入力と誤認しないよう、そのフレームの成功だけ記録します。
+	std::vector<bool> padStateValid_;
 
 	//現在の操作機種を記憶する変数を追加(初期値はキーボード)
 	InputDevice currentDevice_ = InputDevice::Keyboard;

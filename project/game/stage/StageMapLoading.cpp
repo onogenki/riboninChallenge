@@ -1,18 +1,32 @@
 #include "Stage.h"
 
 #include "Player.h"
+#include "CarryableMirror.h"
 
 // Sceneを切り替えずに次のLevelを読み、成功後だけ監視対象とPlayer開始位置を更新します。
 bool Stage::LoadStage(int stageId, bool resetPlayerPosition)
 {
 	// Repositoryが選択・読込を一組で確定し、失敗した番号とデータを残しません。
 	std::string reloadStatus;
+	// 別Stageの読込では中間地点を初期化し、失敗時は元の到達状態を戻します。
+	const bool previousCheckpointReached = checkpointReached_;
+	checkpointReached_ = false;
 	if (!stageMapRepository_.SelectAndReload(
 		stageId,
 		[this]() { return ApplyStageMapData(true); },
 		reloadStatus)) {
+		checkpointReached_ = previousCheckpointReached;
 		stageEditor_.SetReloadStatus(reloadStatus);
 		return false;
+	}
+	// Stageを切り替えた後は、前の鏡の所持履歴とワープ停止を残しません。
+	lastDroppedMirror_ = nullptr;
+	mirrorWarpHoldSeconds_ = 0.0f;
+	mirrorWarpHoldEligible_ = false;
+	mirrorWarpLockRemaining_ = 0.0f;
+	if (carryableMirror_) { carryableMirror_->ResetForStage(); }
+	for (const auto& mirror : additionalCarryableMirrors_) {
+		if (mirror) { mirror->ResetForStage(); }
 	}
 	stageEditor_.ResetForStage(*stageMapRepository_.GetLevelData());
 	if (resetPlayerPosition && player_) {
@@ -21,8 +35,10 @@ bool Stage::LoadStage(int stageId, bool resetPlayerPosition)
 	}
 	stageEditor_.SetReloadStatus(reloadStatus);
 	// 前のStageで開いたDoorや危険Lightの時刻を持ち越さず、新しい配置を初期状態から動かします。
-	lightPuzzle_.ResetProgress();
-	hazardLights_.Reset();
+	for (StageGimmick* gimmick : { static_cast<StageGimmick*>(&lightPuzzle_),
+		static_cast<StageGimmick*>(&hazardLights_) }) {
+		gimmick->ResetForStage();
+	}
 	// 別Stageへ切り替えた時だけ死亡回数と演出を初期化し、前Stageの失敗を持ち越しません。
 	lightDeath_.Reset();
 	isLeavingForGameOver_ = false;
@@ -40,9 +56,6 @@ bool Stage::LoadStage(int stageId, bool resetPlayerPosition)
 // Stage固有Behaviorから呼べるよう、要求だけを記録してUpdate中の安全な順番で切り替えます。
 bool Stage::RequestStage(int stageId)
 {
-	if (startsWithTemporaryTitle_) {
-		return false;
-	}
 	return stageMapRepository_.RequestStage(stageId);
 }
 

@@ -47,7 +47,8 @@ void Game::Initialize()
 	InitializeSceneStressFromEnvironment();
 	startupRouteSmoke_.Initialize(
 		GetEnvironmentString("RIBONIN_CHALLENGE_STARTUP_ROUTE_SMOKE") == "1",
-		startSceneName.empty());
+		startSceneName.empty(),
+		GetEnvironmentString("RIBONIN_CHALLENGE_TITLE_SKIP_SMOKE") == "1");
 }
 
 // 共通更新で終了したフレームにはScene操作を足さず、テスト終了時の成否だけを返します。

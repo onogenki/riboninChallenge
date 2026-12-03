@@ -5,8 +5,14 @@
 #include "Object3d.h"
 #include "Sprite.h"
 #include "TextureManager.h"
+#include "Input.h"
+#ifdef USE_IMGUI
+#include "externals/imgui/imgui.h"
+#include "externals/imgui/imgui_internal.h"
+#endif
 #include <Windows.h>
 #include <algorithm>
+#include <chrono>
 #include <fstream>
 
 // 環境変数を確認済みのDebugSceneから呼ばれ、UI自動確認の初期状態を作ります。
@@ -26,6 +32,15 @@ void DebugUiSmoke::Start(
 	state.isAnimationPreviewTest = isAnimationPreviewTest;
 	state.isAnimationSceneTest = isAnimationSceneTest;
 	state.isHotReloadTest = isHotReloadTest;
+	state.isQueuedReloadTest = false;
+	state.queuedReloadStarted = false;
+	state.queuedReloadCompleted = false;
+	state.queuedModelAddress = nullptr;
+	state.queuedHandTexture.clear();
+	state.queuedPreviousModels = 0;
+	state.queuedPreviousTextures = 0;
+	state.queuedLastTick = 0;
+	state.queuedMaxFrameMs = 0;
 	state.animationObjectIndex = 0;
 
 	std::error_code errorCode;
@@ -125,7 +140,7 @@ void DebugUiSmoke::Update(State& state, const Context& context)
 	}
 
 	if (state.isAnimationSceneTest) {
-		// Scene本来のUpdateを30回・90回通した画像を残し、静止Previewだけで判断しないようにします。
+		// アニメーション一周と撮影間隔が重ならないよう、異なる姿勢を二枚残します。
 		if (context.getPreviewState().isModelPreviewMode ||
 			state.animationObjectIndex >= context.animationObjects->size()) {
 			Finish(state, false, "The scene animation path was replaced or the added model was removed.");
@@ -136,6 +151,92 @@ void DebugUiSmoke::Update(State& state, const Context& context)
 			!addedObject->IsSkeletal() || !addedObject->IsAnimating() || addedObject->GetAnimationDuration() <= 0.0f) {
 			Finish(state, false, "Added walk.gltf has no active skeletal animation.");
 			return;
+		}
+		// 強制Reloadは別スレッドを使わず、各フレームの進捗と表示中の参照を検証します。
+		if (state.isQueuedReloadTest && state.stage == 2 && state.frame == 60) {
+			Engine::ModelManager* models = Engine::ModelManager::GetInstance();
+			Engine::TextureManager* textures = Engine::TextureManager::GetInstance();
+			Engine::Model* hand = models->FindModel("debug/sphere.obj");
+			if (!addedObject->GetModel() || !hand || hand->GetModelData().materials.empty()) {
+				Finish(state, false, "Models required for queued reload were not available.");
+				return;
+			}
+			state.queuedModelAddress = addedObject->GetModel();
+			state.queuedEnvironmentCoefficient = addedObject->GetEnvironmentCoefficient();
+			state.queuedHandTexture = hand->GetModelData().materials.front().textureFilePath;
+			if (!models->RequestReloadAllLoadedModels() || !textures->RequestReloadAllLoadedTextures() ||
+				models->GetReloadTotalCount() == 0 || textures->GetReloadTotalCount() == 0 ||
+				models->RequestReloadAllLoadedModels() || textures->RequestReloadAllLoadedTextures()) {
+				Finish(state, false, "Queued reload could not start or accepted a duplicate request.");
+				return;
+			}
+			state.queuedReloadStarted = true;
+			state.queuedLastTick = GetTickCount64();
+		}
+		if (state.isQueuedReloadTest && state.queuedReloadStarted && !state.queuedReloadCompleted) {
+			Engine::ModelManager* models = Engine::ModelManager::GetInstance();
+			Engine::TextureManager* textures = Engine::TextureManager::GetInstance();
+			// 最初の要求フレームの次から、Reload中はゲーム入力が遮断されていることを確認します。
+			if (state.frame > 60 && !Engine::Input::GetInstance()->IsInteractionBlocked()) {
+				Finish(state, false, "Input was available during queued reload.");
+				return;
+			}
+			// ImGuiを直接読む編集カメラ等にも入力が届かない状態を確認します。
+#ifdef USE_IMGUI
+			if (state.frame > 60 && ImGui::GetIO().AppAcceptingEvents) {
+				Finish(state, false, "ImGui accepted input during queued reload.");
+				return;
+			}
+			// テスト専用の入力を投入し、次フレームでもImGuiが受け取らないことを確認します。
+			if (state.frame == 65) {
+				ImGui::GetIO().AddKeyEvent(ImGuiKey_Delete, true);
+				ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+			} else if (state.frame == 66 &&
+				(ImGui::IsKeyDown(ImGuiKey_Delete) || ImGui::IsMouseDown(ImGuiMouseButton_Left))) {
+				Finish(state, false, "ImGui received a key or mouse event during queued reload.");
+				return;
+			}
+			// Modalの配置と文字を収める幅を確認し、進捗が画面外へ隠れないようにします。
+			if (state.frame > 64) {
+				const ImGuiWindow* popup = ImGui::FindWindowByName("Reloading resources");
+				const float messageWidth = ImGui::CalcTextSize("Please wait. Controls are temporarily disabled.").x;
+				if (!popup || !popup->Active || popup->Pos.y > ImGui::GetIO().DisplaySize.y * 0.3f ||
+					popup->Size.x < messageWidth || popup->DrawList->VtxBuffer.Size < 50) {
+					Finish(state, false, "Reload progress window was missing, misplaced, or too small.");
+					return;
+				}
+			}
+#endif
+			const size_t modelCount = models->GetReloadCompletedCount();
+			const size_t textureCount = textures->GetReloadCompletedCount();
+			if (modelCount < state.queuedPreviousModels || textureCount < state.queuedPreviousTextures ||
+				modelCount - state.queuedPreviousModels + textureCount - state.queuedPreviousTextures > 1 ||
+				(state.queuedPreviousModels < models->GetReloadTotalCount() && textureCount > 0)) {
+				Finish(state, false, "Queued reload exceeded one asset per frame or changed the model-then-texture order.");
+				return;
+			}
+			state.queuedPreviousModels = modelCount;
+			state.queuedPreviousTextures = textureCount;
+			const auto tick = GetTickCount64();
+			state.queuedMaxFrameMs = (std::max)(state.queuedMaxFrameMs, tick - state.queuedLastTick);
+			state.queuedLastTick = tick;
+			if (state.frame > 2000) { Finish(state, false, "Queued reload did not finish."); return; }
+			if (!models->IsReloadQueued() && !textures->IsReloadQueued()) {
+				Engine::Model* hand = models->FindModel("debug/sphere.obj");
+				if (models->GetReloadFailureCount() || textures->GetReloadFailureCount() ||
+					modelCount != models->GetReloadTotalCount() || textureCount != textures->GetReloadTotalCount() ||
+					addedObject->GetModel() != state.queuedModelAddress ||
+					addedObject->GetEnvironmentCoefficient() != state.queuedEnvironmentCoefficient ||
+					!hand || hand->GetModelData().materials.empty() ||
+					hand->GetModelData().materials.front().textureFilePath != state.queuedHandTexture) {
+					Finish(state, false, "Queued reload failed or changed a live model reference or material.");
+					return;
+				}
+				state.queuedReloadCompleted = true;
+				std::ofstream log(state.logPath, std::ios::app);
+				if (log) { log << "QUEUED_RELOAD: models=" << modelCount << " textures=" << textureCount
+					<< " max_frame_interval_ms=" << state.queuedMaxFrameMs << "\n"; }
+			}
 		}
 		// 一枚目の描画後に再読込し、Modelの参照と実行中の材質指定を保って二枚目を描けるか確認します。
 		if (state.isHotReloadTest && state.stage == 2 && state.frame == 60) {
@@ -148,8 +249,12 @@ void DebugUiSmoke::Update(State& state, const Context& context)
 			const float environmentBeforeReload = addedObject->GetEnvironmentCoefficient();
 			const std::string handTextureBeforeReload =
 				handModel->GetModelData().materials.front().textureFilePath;
+			// モデルと画像の再読込を別々に計測し、待ち時間の原因を分けて確認します。
+			const auto modelReloadStart = std::chrono::steady_clock::now();
 			Engine::ModelManager::GetInstance()->ReloadAllLoadedModels();
+			const auto textureReloadStart = std::chrono::steady_clock::now();
 			Engine::TextureManager::GetInstance()->ReloadAllLoadedTextures();
+			const auto textureReloadEnd = std::chrono::steady_clock::now();
 			if (addedObject->GetModel() != modelBeforeReload ||
 				addedObject->GetEnvironmentCoefficient() != environmentBeforeReload ||
 				handModel->GetModelData().materials.empty() ||
@@ -159,10 +264,17 @@ void DebugUiSmoke::Update(State& state, const Context& context)
 			}
 			std::ofstream log(state.logPath, std::ios::app);
 			if (log) {
-				log << "RELOAD: model and texture requested at frame 60.\n";
+				log << "RELOAD: model and texture requested at frame 60. model_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(textureReloadStart - modelReloadStart).count() << " texture_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(textureReloadEnd - textureReloadStart).count() << "\n";
 			}
 		}
-		if ((state.stage == 1 && state.frame == 30) || (state.stage == 2 && state.frame == 90)) {
+		// 安定後はImGui側の入力受付も必ず再開してから確認を終えます。
+#ifdef USE_IMGUI
+		if (state.isQueuedReloadTest && state.queuedReloadCompleted && !Engine::Input::GetInstance()->IsInteractionBlocked() && !ImGui::GetIO().AppAcceptingEvents) {
+			Finish(state, false, "ImGui input did not resume after reload.");
+			return;
+		}
+#endif
+		if ((state.stage == 1 && state.frame == 30) || (state.stage == 2 && state.frame >= 75 && (!state.isQueuedReloadTest || (state.queuedReloadCompleted && !Engine::Input::GetInstance()->IsInteractionBlocked())))) {
 			state.isPendingCapture = true;
 		}
 		return;
@@ -252,12 +364,46 @@ void DebugUiSmoke::Update(State& state, const Context& context)
 		return;
 	}
 
+	// 未読込の画像を選ぶと、その画像が先に試され、失敗時は空の登録を残さないことを確認します。
+	constexpr const char* kShelfFirstMissing = "Resources/debug/__missing_shelf_first_7f9ab3__.png";
+	constexpr const char* kShelfSelectedMissing = "Resources/debug/__missing_shelf_selected_7f9ab3__.png";
+	if (std::filesystem::exists(kShelfFirstMissing) || std::filesystem::exists(kShelfSelectedMissing)) {
+		Finish(state, false, "A shelf failure probe path already exists.");
+		return;
+	}
+	SceneEditor::ShelfState shelfProbe{};
+	SceneEditor::ShelfEntry firstProbe{};
+	firstProbe.fileName = "first";
+	firstProbe.textureFilePath = kShelfFirstMissing;
+	firstProbe.isTexture = true;
+	SceneEditor::ShelfEntry selectedProbe{};
+	selectedProbe.fileName = "selected";
+	selectedProbe.textureFilePath = kShelfSelectedMissing;
+	selectedProbe.isTexture = true;
+	shelfProbe.entries.push_back(std::move(firstProbe));
+	shelfProbe.entries.push_back(std::move(selectedProbe));
+	shelfProbe.selectedEntry = "selected";
+	SceneEditor::PrepareOneShelfTexture(shelfProbe);
+	if (shelfProbe.entries[0].textureReady || shelfProbe.entries[0].textureFailed ||
+		shelfProbe.entries[1].textureReady || !shelfProbe.entries[1].textureFailed ||
+		Engine::TextureManager::GetInstance()->Contains(kShelfSelectedMissing)) {
+		Finish(state, false, "The selected shelf texture was not prioritized or its failure was registered as success.");
+		return;
+	}
+	SceneEditor::PrepareOneShelfTexture(shelfProbe);
+	if (shelfProbe.entries[0].textureReady || !shelfProbe.entries[0].textureFailed ||
+		Engine::TextureManager::GetInstance()->Contains(kShelfFirstMissing)) {
+		Finish(state, false, "A failed shelf texture was registered as success.");
+		return;
+	}
+
+	// 棚の画像は遅延読込なので、破損ファイルを避けて実際に読める画像を選びます。
 	const auto textureIt = std::find_if(
 		context.modelLibrary->begin(),
 		context.modelLibrary->end(),
 		[](const SceneEditor::ShelfEntry& entry)
 		{
-			return entry.isTexture;
+			return entry.isTexture && Engine::TextureManager::GetInstance()->LoadTexture(entry.textureFilePath);
 		});
 	if (textureIt == context.modelLibrary->end()) {
 		Finish(state, false, "No 2D Texture was found in resources.");

@@ -23,33 +23,47 @@ void StageRenderContext::Prepare(const Context& context)
 	context.stageMapRuntime.UpdateRenderObjects(renderContext);
 	for (const auto& fixedMirror : context.fixedMirrors) {
 		if (fixedMirror) {
-			renderContext.UpdateObject(fixedMirror->GetObject());
+			fixedMirror->PrepareRender(renderContext);
 		}
 	}
 	if (context.mirrorFloor) {
-		renderContext.UpdateObject(context.mirrorFloor->GetObject());
+		context.mirrorFloor->PrepareRender(renderContext);
 	}
 	if (context.carryableMirror) {
-		renderContext.UpdateObject(context.carryableMirror->GetObject());
+		context.carryableMirror->PrepareRender(renderContext);
+	}
+	if (context.additionalCarryableMirrors) {
+		for (const auto& mirror : *context.additionalCarryableMirrors) {
+			if (mirror) { mirror->PrepareRender(renderContext); }
+		}
 	}
 	if (context.player) {
-		renderContext.UpdateObject(context.player->GetObject());
+		context.player->PrepareRender(renderContext);
 	}
-	// Cameraの更新後にSkyBoxの行列を作り、仮Titleと本編で同じ向きを描きます。
+	// Cameraの更新後にSkyBoxの行列を作り、Stageで正しい向きを描きます。
 	context.skyBox.Update();
-	if (context.updateGoalParticles) {
-		// Goal粒子の位置と板の向きも、同じFrameで更新したCameraへ合わせます。
-		Engine::ParticleManager::GetInstance()->Update();
+	if (context.updateGoalParticles || context.updateMirrorParticles) {
+		// Goalと鏡の粒子をまとめて一度だけ進め、同じFrameのCameraへ合わせます。
+		Engine::ParticleManager::GetInstance()->Update("Stage");
 	}
 	if (context.pauseOverlay) {
 		// Cameraと鏡の更新後にE案内を投影し、同じFrameの3D位置へ追従させます。
 		Engine::DirectXCommon* directXCommon = Engine::DirectXCommon::GetInstance();
 		context.pauseOverlay->UpdatePickupPrompt(
 			context.activeCamera,
-			context.carryableMirror,
+			context.promptMirror ? context.promptMirror : context.carryableMirror,
 			context.player ? context.player->GetPosition() : Vector3{},
 			context.showPickupPrompt && context.player,
 			static_cast<float>(directXCommon->GetClientWidth()),
 			static_cast<float>(directXCommon->GetClientHeight()));
+		// PlayerとCameraの更新後、失敗時のNoE案内を頭上へ合わせます。
+		if (context.player) {
+			const MyMath::Sphere& sphere = context.player->GetSphere();
+			context.pauseOverlay->UpdateNoWarpPrompt(context.activeCamera,
+				{ sphere.center.x, sphere.center.y + sphere.radius + 0.45f, sphere.center.z },
+				context.showPickupPrompt,
+				static_cast<float>(directXCommon->GetClientWidth()),
+				static_cast<float>(directXCommon->GetClientHeight()));
+		}
 	}
 }

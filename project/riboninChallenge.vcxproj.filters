@@ -636,13 +636,13 @@
     <ClCompile Include="game\stage\StageStart.cpp">
       <Filter>game\stage</Filter>
     </ClCompile>
-    <ClCompile Include="game\stage\StageTitleOverlay.cpp">
-      <Filter>game\stage</Filter>
-    </ClCompile>
     <ClCompile Include="game\stage\StagePauseOverlay.cpp">
       <Filter>game\stage</Filter>
     </ClCompile>
     <ClCompile Include="game\GameSceneRegistration.cpp">
+      <Filter>game</Filter>
+    </ClCompile>
+    <ClCompile Include="game\StageProgress.cpp">
       <Filter>game</Filter>
     </ClCompile>
 	<ClCompile Include="game\gameOver\GameOverScene.cpp">
@@ -1022,6 +1022,9 @@
 	<ClInclude Include="game\stage\StageHazardLights.h">
       <Filter>game\stage</Filter>
     </ClInclude>
+	<ClInclude Include="game\stage\StageGimmick.h">
+      <Filter>game\stage</Filter>
+    </ClInclude>
     <ClInclude Include="game\title\TitleScene.h">
       <Filter>game\title</Filter>
     </ClInclude>
@@ -1056,13 +1059,13 @@
     <ClInclude Include="game\stage\StageStart.h">
       <Filter>game\stage</Filter>
     </ClInclude>
-    <ClInclude Include="game\stage\StageTitleOverlay.h">
-      <Filter>game\stage</Filter>
-    </ClInclude>
     <ClInclude Include="game\stage\StagePauseOverlay.h">
       <Filter>game\stage</Filter>
     </ClInclude>
     <ClInclude Include="game\GameSceneRegistration.h">
+      <Filter>game</Filter>
+    </ClInclude>
+    <ClInclude Include="game\StageProgress.h">
       <Filter>game</Filter>
     </ClInclude>
 	<ClInclude Include="game\gameOver\GameOverScene.h">

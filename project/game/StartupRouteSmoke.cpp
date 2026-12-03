@@ -1,18 +1,32 @@
 #include "StartupRouteSmoke.h"
 
 #include "SceneManager.h"
+#include "DirectXCommon.h"
+#include "ImGuiManager.h"
+#include "title/TitleScene.h"
+#include "CaptureManager.h"
+#include "PostEffect.h"
+#ifdef USE_IMGUI
+#include "Input.h"
+#include <dinput.h>
+#endif
+#ifdef USE_IMGUI
+#include "externals/imgui/imgui.h"
+#endif
+#include <vector>
 #include <fstream>
 
 // 通常起動以外を指定したテストは、誤って成功扱いにしないで停止します。
-void StartupRouteSmoke::Initialize(bool requested, bool startsWithLoading)
+void StartupRouteSmoke::Initialize(bool requested, bool startsWithLoading, bool checkTitleSkip)
 {
 	enabled_ = requested;
+	checkTitleSkip_ = checkTitleSkip;
 	if (enabled_ && !startsWithLoading) {
 		Finish(false, "RIBONIN_CHALLENGE_START_SCENE must be unset.");
 	}
 }
 
-// テストだけがEnterの代わりにフェードを予約し、通常のScene順と描画回数を確認します。
+// 自動確認の入力またはScene予約で遷移し、Sceneの順番と描画回数を確認します。
 void StartupRouteSmoke::Update()
 {
 	if (!enabled_ || finished_) {
@@ -24,14 +38,83 @@ void StartupRouteSmoke::Update()
 	if (sceneName != currentSceneName_) {
 		currentSceneName_ = sceneName;
 		sceneUpdateCount_ = 0;
+		if (sceneName == "TITLE") {
+			++titleVisitCount_;
+			titleReadyElapsedSeconds_ = 0.0f;
+		}
 		if (sceneName == "LOADING") {
 			++loadingVisitCount_;
 		}
 	}
 	++sceneUpdateCount_;
 	++totalUpdateCount_;
+	if (sceneName == "STAGE1") {
+		stage1ElapsedSeconds_ += Engine::DirectXCommon::GetInstance()->GetDeltaTime();
+	}
 
-	if (sceneName == "TITLE" && sceneUpdateCount_ >= 8 &&
+	// 開発構成は実際のTriggerKeyとTitleScene::Updateを通してスキップを確認します。
+	auto* title = dynamic_cast<TitleScene*>(sceneManager->GetCurrentScene());
+#ifdef USE_IMGUI
+	// 初回の準備前と準備後にSpaceを押し、12枚の導入が途中で終わらないことを確かめます。
+	if (checkTitleSkip_ && sceneName == "TITLE" && title && titleVisitCount_ == 1) {
+		if ((sceneUpdateCount_ == 1 || sceneUpdateCount_ == 5) && !Engine::Input::GetInstance()->IsInteractionBlocked()) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_SPACE);
+			if (sceneUpdateCount_ == 1) { earlyPreparationInputQueued_ = true; }
+			else { firstIntroInputQueued_ = true; }
+		}
+		if (sceneUpdateCount_ == 2 || sceneUpdateCount_ == 6) {
+			const bool wasQueued = sceneUpdateCount_ == 2 ? earlyPreparationInputQueued_ : firstIntroInputQueued_;
+			if (!wasQueued || !title->IsShowingIntroSprites() || title->IsPresentationReady()) {
+				Finish(false, "Early input skipped the first title introduction.");
+				return;
+			}
+			if (sceneUpdateCount_ == 2) { earlyPreparationInputChecked_ = true; }
+			else { firstIntroInputChecked_ = true; }
+		}
+	}
+	if (checkTitleSkip_ && sceneName == "TITLE" && title &&
+		((titleVisitCount_ == 1 && !titleSkipConfirmed_) || (titleVisitCount_ == 2 && !titleReturnSkipConfirmed_))) {
+		bool& queued = titleVisitCount_ == 1 ? titleSkipKeyQueued_ : titleReturnSkipKeyQueued_;
+		// 初回はノイズ中、再訪時は最終準備が完了する次フレームにSpaceを押します。
+		const bool pressDuringFirstNoise = titleVisitCount_ == 1 && !title->IsShowingIntroSprites() && !title->IsPresentationReady();
+		const bool pressOnReturnPreparation = titleVisitCount_ == 2 && sceneUpdateCount_ == 3 && title->IsShowingIntroSprites();
+		if (!queued && (pressDuringFirstNoise || pressOnReturnPreparation) &&
+			!Engine::Input::GetInstance()->IsInteractionBlocked()) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_SPACE);
+			queued = true;
+		} else if (queued && title->IsPresentationReady()) {
+			if ((titleVisitCount_ == 2 && sceneUpdateCount_ > 8) || PostEffect::GetInstance()->IsRandomNoise() ||
+				title->TrySkipCameraPresentation()) {
+				Finish(false, "Title input skip did not reach Ready once with noise disabled.");
+				return;
+			}
+			if (titleVisitCount_ == 1) { titleSkipConfirmed_ = true; }
+			else { titleReturnSkipConfirmed_ = true; }
+		}
+	}
+#else
+	// Releaseはテスト専用の入力注入を持たないため、公開操作を直接確認します。
+	if (checkTitleSkip_ && sceneName == "TITLE" && title &&
+		((titleVisitCount_ == 1 && !titleSkipConfirmed_) || (titleVisitCount_ == 2 && !titleReturnSkipConfirmed_))) {
+		const bool wasIntro = title->IsShowingIntroSprites();
+		if (title->TrySkipCameraPresentation()) {
+			if (wasIntro || (titleVisitCount_ == 2 && sceneUpdateCount_ > 8) || !title->IsPresentationReady() ||
+				PostEffect::GetInstance()->IsRandomNoise() || title->TrySkipCameraPresentation()) {
+				Finish(false, "Title skip did not reach Ready once with noise disabled.");
+				return;
+			}
+			if (titleVisitCount_ == 1) { titleSkipConfirmed_ = true; }
+			else { titleReturnSkipConfirmed_ = true; }
+		}
+	}
+#endif
+	if (sceneName == "TITLE" && title && title->IsMonitorHolding()) {
+		titleHoldElapsedSeconds_ += Engine::DirectXCommon::GetInstance()->GetDeltaTime();
+	}
+	if (sceneName == "TITLE" && title && title->IsPresentationReady()) {
+		titleReadyElapsedSeconds_ += Engine::DirectXCommon::GetInstance()->GetDeltaTime();
+	}
+	if (sceneName == "TITLE" && title && title->IsPresentationReady() && titleReadyElapsedSeconds_ >= 1.8f &&
 		titleDrawCount_ > 0 && !stageSelectRequested_ && !sceneManager->HasPendingScene()) {
 		// 未登録名やLoading自身を行き先にして、白画面だけが予約されないか確認します。
 		if (sceneManager->ChangeSceneWithLoading("__INVALID_LOADING_DESTINATION_SMOKE__") ||
@@ -40,22 +123,61 @@ void StartupRouteSmoke::Update()
 			Finish(false, "An invalid destination changed to Loading.");
 			return;
 		}
-		stageSelectRequested_ = sceneManager->ChangeSceneWithFade("STAGE_SELECT");
+#ifdef USE_IMGUI
+		if (checkTitleSkip_) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_SPACE);
+			stageSelectRequested_ = true;
+		} else
+#endif
+		{ stageSelectRequested_ = sceneManager->ChangeSceneWithFade("STAGE_SELECT"); }
 	}
-	if (sceneName == "STAGE_SELECT" && sceneUpdateCount_ >= 8 &&
-		stageSelectDrawCount_ > 0 && !stage1Requested_ && !sceneManager->HasPendingScene()) {
-		stage1Requested_ = sceneManager->ChangeSceneWithFade("STAGE1");
+	// 再訪テストは選択画面からTitleへ戻り、もう一度選択画面へ進んでからStage1へ入ります。
+	if (checkTitleSkip_ && sceneName == "STAGE_SELECT" && !titleReturnRequested_ && stageSelectCaptured_ &&
+		!sceneManager->HasPendingScene()) {
+#ifdef USE_IMGUI
+		Engine::Input::GetInstance()->QueueSmokeKey(DIK_BACK);
+		titleReturnRequested_ = true;
+#else
+		titleReturnRequested_ = sceneManager->ChangeSceneWithFade("TITLE");
+#endif
 	}
-	if (sceneName == "STAGE1" && sceneUpdateCount_ >= 8 && stage1DrawCount_ > 0) {
+	if (checkTitleSkip_ && sceneName == "TITLE" && titleVisitCount_ == 2 && titleReturnSkipConfirmed_ &&
+		titleReadyElapsedSeconds_ >= 1.0f && !titleReturnSelectRequested_ && !sceneManager->HasPendingScene()) {
+#ifdef USE_IMGUI
+		Engine::Input::GetInstance()->QueueSmokeKey(DIK_SPACE);
+		titleReturnSelectRequested_ = true;
+#else
+		titleReturnSelectRequested_ = sceneManager->ChangeSceneWithFade("STAGE_SELECT");
+#endif
+	}
+	if (sceneName == "STAGE_SELECT" && sceneUpdateCount_ >= (checkTitleSkip_ ? 60 : 8) && stageSelectDrawCount_ > 0 &&
+		(!checkTitleSkip_ || titleReturnSelectRequested_) && !stage1Requested_ && !sceneManager->HasPendingScene()) {
+#ifdef USE_IMGUI
+		if (checkTitleSkip_) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_SPACE);
+			stage1Requested_ = true;
+		} else
+#endif
+		{ stage1Requested_ = sceneManager->ChangeSceneWithFade("STAGE1"); }
+	}
+	if (sceneName == "STAGE1" && stage1ElapsedSeconds_ >= 6.0f && stage1DrawCount_ > 0) {
+		bool earlyInputChecksPassed = true;
+#ifdef USE_IMGUI
+		if (checkTitleSkip_) { earlyInputChecksPassed = earlyPreparationInputChecked_ && firstIntroInputChecked_; }
+#endif
 		const bool passed =
-			loadingVisitCount_ == 3 &&
+			earlyInputChecksPassed &&
+			loadingVisitCount_ == (checkTitleSkip_ ? 5 : 3) &&
 			firstLoadingDrawCount_ > 0 &&
 			secondLoadingDrawCount_ > 0 &&
 			thirdLoadingDrawCount_ > 0 &&
-			titleDrawCount_ > 0 && stageSelectDrawCount_ > 0;
-		Finish(passed, passed ? "Fade route drew Loading, Title, StageSelect and Stage1 in order." : "A fade route scene was skipped or not drawn.");
-	} else if (totalUpdateCount_ >= 600) {
-		Finish(false, "The route did not reach Stage1 within 600 updates.");
+			titleDrawCount_ > 0 && titleIntroCaptured_ && titleStopCaptured_ && titleLogoFadeCaptured_ && spacePromptOffCaptured_ &&
+			(checkTitleSkip_ ? (titleSkipConfirmed_ && titleReturnSkipConfirmed_) : (titleHoldCaptured_ && titleHoldElapsedSeconds_ >= 0.9f && titleHoldElapsedSeconds_ < 1.2f)) &&
+			stageSelectCaptured_ && stageSelectDrawCount_ > 0 && stage1Captured_ &&
+			ImGuiManager::GetInstance()->IsInspectorSelected();
+		Finish(passed, passed ? "Fade route and Stage1 Inspector after start succeeded." : "A scene or Stage1 Inspector check failed.");
+	} else if (totalUpdateCount_ >= 2400) {
+		Finish(false, "The route did not reach Stage1 within 2400 updates.");
 	}
 }
 
@@ -66,6 +188,20 @@ void StartupRouteSmoke::AfterDraw()
 		return;
 	}
 	const std::string& sceneName = Engine::SceneManager::GetInstance()->GetCurrentSceneName();
+#ifdef USE_IMGUI
+	// 画像の保存先だけでは画面全体の黒表示を検出できないため、初期表示中のImGuiも毎回確認します。
+	const int imguiFrame = ImGui::GetFrameCount();
+	const auto* titleForUi = dynamic_cast<const TitleScene*>(Engine::SceneManager::GetInstance()->GetCurrentScene());
+	if (sceneName == "TITLE" && titleForUi && titleForUi->IsShowingIntroSprites()) {
+		const ImDrawData* drawData = ImGui::GetDrawData();
+		if (imguiFrame <= lastImGuiFrameCount_ || !drawData || !drawData->Valid || drawData->TotalVtxCount <= 0) {
+			Finish(false, "Title introduction did not produce a new ImGui frame.");
+			return;
+		}
+		++titleIntroUiFrames_;
+	}
+	lastImGuiFrameCount_ = imguiFrame;
+#endif
 	if (sceneName == "LOADING" && loadingVisitCount_ == 1) {
 		++firstLoadingDrawCount_;
 	} else if (sceneName == "LOADING" && loadingVisitCount_ == 2) {
@@ -74,10 +210,124 @@ void StartupRouteSmoke::AfterDraw()
 		++thirdLoadingDrawCount_;
 	} else if (sceneName == "TITLE") {
 		++titleDrawCount_;
+		const auto* title = dynamic_cast<const TitleScene*>(Engine::SceneManager::GetInstance()->GetCurrentScene());
+		if (!title || (title->IsShowingIntroSprites() && title->HasDrawnCameraModel())) {
+			Finish(false, "The camera model was drawn during the 2D introduction.");
+			return;
+		}
+		// 最初の描画を保存し、モザイク前に2D画像だけが見えることを確認します。
+		if (!titleIntroCaptured_ && title->IsShowingIntroSprites()) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("title_intro_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Title introduction screenshot could not be saved.");
+				return;
+			}
+			titleIntroCapturePath_ = path.string();
+			titleIntroCaptured_ = true;
+		}
+		// 後退後に監視画面と周囲が見える構図を保存します。
+		if (!checkTitleSkip_ && !titleHoldCaptured_ && titleHoldElapsedSeconds_ >= 0.3f) {
+			if (!title->HasDrawnCameraModel()) {
+				Finish(false, "The camera model was not drawn after the mosaic transition.");
+				return;
+			}
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("title_hold_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Title monitor hold screenshot could not be saved.");
+				return;
+			}
+			titleHoldCapturePath_ = path.string();
+			titleHoldCaptured_ = true;
+		}
+		// 演出完了後の画面を保存し、監視画面が外れた実際の構図を確認します。
+		if (!titleStopCaptured_ && titleReadyElapsedSeconds_ >= 0.2f) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("title_stop_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Title stop screenshot could not be saved.");
+				return;
+			}
+			titleStopCapturePath_ = path.string();
+			titleStopCaptured_ = true;
+		}
+		// タイトル名が浮かぶ途中と完了後を別々に保存し、見た目の変化を確認します。
+		if (!titleLogoFadeCaptured_ && titleReadyElapsedSeconds_ >= 0.85f) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("title_fade_complete_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Title fade screenshot could not be saved.");
+				return;
+			}
+			titleLogoFadeCapturePath_ = path.string();
+			titleLogoFadeCaptured_ = true;
+		}
+		// 点滅周期の暗い側も撮影し、Space案内が出続けるだけでないか確認します。
+		if (!spacePromptOffCaptured_ && titleReadyElapsedSeconds_ >= 1.55f) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("title_space_dim_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Title Space prompt screenshot could not be saved.");
+				return;
+			}
+			spacePromptOffCapturePath_ = path.string();
+			spacePromptOffCaptured_ = true;
+		}
 	} else if (sceneName == "STAGE_SELECT") {
 		++stageSelectDrawCount_;
+		// Fadeが終わった選択画面も保存し、不要な操作案内が残らないか確認します。
+		if (!stageSelectCaptured_ && stageSelectDrawCount_ >= 35) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("stage_select_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Stage Select screenshot could not be saved.");
+				return;
+			}
+			stageSelectCapturePath_ = path.string();
+			stageSelectCaptured_ = true;
+		}
 	} else if (sceneName == "STAGE1") {
 		++stage1DrawCount_;
+		// Stage1も描画後の画像を残し、Scene名や描画回数だけで成功扱いしません。
+		if (!stage1Captured_ && stage1ElapsedSeconds_ >= 3.0f) {
+			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+			std::vector<unsigned char> pixels;
+			int width = 0;
+			int height = 0;
+			const auto path = capture->GetCaptureDirectory("Screenshots") /
+				("stage1_route_smoke_" + capture->MakeTimestampString() + ".bmp");
+			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+				Finish(false, "Stage1 screenshot could not be saved.");
+				return;
+			}
+			stage1CapturePath_ = path.string();
+			stage1Captured_ = true;
+		}
 	}
 }
 
@@ -94,11 +344,12 @@ void StartupRouteSmoke::Finish(bool success, const std::string& reason)
 		log << (success ? "SUCCESS" : "FAILURE") << ": " << reason
 			<< " loadingVisits=" << loadingVisitCount_
 			<< " firstLoadingDraws=" << firstLoadingDrawCount_
-			<< " titleDraws=" << titleDrawCount_
+			<< " titleIntroUiFrames=" << titleIntroUiFrames_ << " titleDraws=" << titleDrawCount_
 			<< " stageSelectDraws=" << stageSelectDrawCount_
 			<< " secondLoadingDraws=" << secondLoadingDrawCount_
 			<< " thirdLoadingDraws=" << thirdLoadingDrawCount_
-			<< " stage1Draws=" << stage1DrawCount_ << '\n';
+			<< " stage1Capture=" << stage1CapturePath_ << " stage1Draws=" << stage1DrawCount_ << " titleHoldSeconds=" << titleHoldElapsedSeconds_
+			<< " earlyInputs=" << earlyPreparationInputChecked_ << "," << firstIntroInputChecked_ << " titleVisits=" << titleVisitCount_ << " returnSkip=" << titleReturnSkipConfirmed_ << " titleIntroCapture=" << titleIntroCapturePath_ << " titleHoldCapture=" << titleHoldCapturePath_ << " titleSkipConfirmed=" << titleSkipConfirmed_ << " titleStopCapture=" << titleStopCapturePath_ << " titleFadeCapture=" << titleLogoFadeCapturePath_ << " spaceDimCapture=" << spacePromptOffCapturePath_ << " stageSelectCapture=" << stageSelectCapturePath_ << '\n';
 	}
 	finished_ = true;
 }

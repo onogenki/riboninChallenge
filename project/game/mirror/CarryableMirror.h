@@ -7,9 +7,12 @@
 #include <string>
 
 namespace Engine { class Object3dCommon; }
+namespace Engine { class Camera; }
+class Object3dRenderContext;
+class StageEditViewport;
 
 // Playerが拾って運べる、小型のレーザー反射用Mirrorです。
-class CarryableMirror
+class CarryableMirror : public MirrorSurface
 {
 public:
 	// 持った時の位置だけをまとめます。ここに書いた初期値がゲーム開始時の配置です。
@@ -45,16 +48,30 @@ public:
 		bool isRightMouseHeld = false,
 		float verticalAimInput = 0.0f);
 
-	Engine::Object3d& GetObject() { return object_; }
+	// 通常描画と鏡への映り込みに必要な操作だけを公開します。
+	void PrepareRender(const Object3dRenderContext& context);
+	void UpdateCameraForDraw(Engine::Camera* camera);
+	void Draw();
 	const Engine::Object3d& GetObject() const { return object_; }
-	const Mirror& GetMirror() const { return mirror_; }
+	const Mirror& GetMirror() const override { return mirror_; }
 	// Playerなどが持てる鏡のColliderへ判定を依頼する時に使います。
-	const ObbCollider& GetCollider() const { return collider_; }
+	const ObbCollider& GetCollider() const override { return collider_; }
 	// 床・壁一覧やLaser遮蔽へ渡す、持てる鏡のOBB形状データを返します。
 	const MyMath::OBB& GetObb() const { return collider_.GetShape(); }
 	bool IsCarried() const { return isCarried_; }
+	// 未出現の鏡を描画・当たり判定・反射に参加させません。
+	bool IsActive() const { return isActive_; }
+	void SetActive(bool active);
+	// 置いた鏡の向きが横向きなら安全なワープ対象にしません。
+	bool IsPlacedHorizontally() const;
 	// PlayerがEで拾える距離にいるか、鏡の現在位置から判定します。
 	bool CanBePickedUp(const Vector3& playerPosition) const;
+	// 一度持った鏡を置いた後だけ、開始位置から呼び戻せます。
+	bool CanReturnToStart(const Vector3& playerPosition) const;
+	// 鏡が置かれたまま初期位置から離れている時、呼び戻し案内に使います。
+	bool IsAwayFromStart() const;
+	bool HasBeenCarried() const { return hasBeenCarried_; }
+	const Vector3& GetStartPosition() const { return startPosition_; }
 	// Stage開始時の装備状態やEventから、鏡を持つ・置く状態へ明示的に切り替えます。
 	void SetCarried(bool isCarried);
 	// 実行中に置かれているMirrorだけを移動し、Stageの開始位置は変更しません。
@@ -63,8 +80,13 @@ public:
 	void SetStartPosition(const Vector3& position);
 	// 死亡復帰時に所持・構え・傾きを消し、見た目とColliderを開始位置へ戻します。
 	void ResetForRespawn();
+	// 新しいStageでは所持履歴も初期化します。
+	void ResetForStage();
 
 private:
+	// ギズモによる編集はStage側でJSON・反射面・Colliderへ反映します。
+	friend class StageEditViewport;
+	Engine::Object3d& EditObject() { return object_; }
 	void ApplyTransform(const Vector3& position, float pitch, float yaw);
 
 	Engine::Object3d object_;
@@ -98,6 +120,8 @@ private:
 	float rightMouseHoldTime_ = 0.0f;
 	float rightMouseClickThreshold_ = 0.22f;
 	bool wasRightMouseHeld_ = false;
+	bool isActive_ = true;
 	bool isCarried_ = false;
+	bool hasBeenCarried_ = false;
 	Vector3 startPosition_{};
 };

@@ -10,6 +10,7 @@
 #include "Laser.h"
 #include "Object3d.h"
 #include "Object3dFactory.h"
+#include "Object3dRenderContext.h"
 #include "Player.h"
 #include "StageCollisionWorld.h"
 #include "StageHazardLights.h"
@@ -17,10 +18,14 @@
 #include "StageLightPuzzle.h"
 #include "StageLighting.h"
 #include "StageLightWarning.h"
+#include "StagePauseOverlay.h"
+#include "../../StageProgress.h"
+#include "Sprite.h"
 #include "StageMapRepository.h"
 #include "StageMapRuntime.h"
 #include "StageMirrorFactory.h"
 #include "editor/StageLevelEditor.h"
+#include "editor/StageEditViewport.h"
 #include "editor/StageEditor.h"
 
 #include <algorithm>
@@ -28,6 +33,7 @@
 #include <cstdlib>
 #include <string>
 #include <fstream>
+#include <filesystem>
 #include <numbers>
 #include <utility>
 #include <windows.h>
@@ -36,8 +42,117 @@
 // ヘッダへusing namespaceを置かないため、ほかのクラスへ名前空間の影響は漏れません。
 using namespace MyMath;
 
+// 本編からは変更できないRuntimeの中間状態を、異常系の試験でだけ作ります。
+class StageMapRuntimeSmokeAccess
+{
+public:
+	static void Add(StageMapRuntime& runtime, StageMapRuntime::RuntimeObject object)
+	{
+		runtime.objects_.push_back(std::move(object));
+	}
+	static void SetColliderFlags(StageMapRuntime& runtime, bool enabled, bool trigger)
+	{
+		runtime.objects_.front().collider.SetEnabled(enabled);
+		runtime.objects_.front().collider.SetTrigger(trigger);
+	}
+	static void Rename(StageMapRuntime& runtime, const std::string& name)
+	{
+		runtime.objects_.front().sourceName = name;
+	}
+};
+
 namespace
 {
+	// 共通ギミック経由でも、同じフレームのLightがSwitchへ届き初期化できるか確認します。
+	bool CheckGimmickDispatch()
+	{
+		StageHazardLights lights;
+		lights.SetStaticLights({ { { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 5.0f }, false, 0 } });
+		StageLightPuzzle puzzle;
+		StageLightPuzzle::Settings settings = puzzle.GetSettings();
+		settings.chargeSwitchPosition = { 0.0f, 0.0f, 2.0f };
+		settings.doorSwitchPosition = { 0.0f, 0.0f, 3.0f };
+		puzzle.SetSettings(settings);
+		FixedMirror mirror;
+		Engine::Object3d chargeSwitch, doorSwitch, door;
+		StageGimmickContext context{};
+		context.deltaTime = 0.1f;
+		context.reflectSegments = [](const std::vector<LaserSegment>& segments) { return segments; };
+		context.hazardLights = &lights;
+		context.puzzleMirror = &mirror;
+		context.chargeSwitch = &chargeSwitch;
+		context.doorSwitch = &doorSwitch;
+		context.lightDoor = &door;
+		StageGimmick* ordered[]{ &lights, &puzzle };
+		for (StageGimmick* gimmick : ordered) {
+			gimmick->UpdateGimmick(context);
+		}
+		const bool switched = puzzle.IsChargeSwitchReceivingLight() && puzzle.IsDoorSwitchReceivingLight();
+		for (StageGimmick* gimmick : ordered) {
+			gimmick->ResetForStage();
+		}
+		return switched && !puzzle.IsChargeSwitchReceivingLight() &&
+			!puzzle.IsDoorSwitchReceivingLight() && lights.GetStaticSegments().empty();
+	}
+
+	// 接地と空中、それぞれの通常・鏡構えで移動とジャンプの従来値を確認します。
+	bool CheckPlayerMovementStates(Engine::Object3dCommon* object3dCommon)
+	{
+		Player player;
+		if (!player.Initialize(object3dCommon, "player/riboninRight.obj", { 0.0f, 1.0f, 0.0f }, 1.0f)) {
+			return false;
+		}
+		const OBB floor = Collision::MakeOBB(
+			{ { 1.0f, 1.0f, 1.0f }, {}, { 0.0f, -0.5f, 0.0f } }, { 20.0f, 0.5f, 20.0f });
+		const std::vector<OBB> solids{ floor };
+		const Vector3 cameraForward{ 0.0f, 0.0f, 1.0f };
+		const auto settle = [&]() {
+			player.ResetForRespawn({ 0.0f, 1.0f, 0.0f });
+			player.UpdateWithControl(0.01f, solids, cameraForward, {});
+			return player.IsGrounded();
+		};
+		if (!settle()) {
+			return false;
+		}
+		Player::ControlInput move{};
+		move.right = 1.0f;
+		player.UpdateWithControl(0.1f, solids, cameraForward, move);
+		const bool normalMove = std::abs(player.GetPosition().x - 0.4f) < 0.001f &&
+			std::abs(player.GetFacingYaw() - 1.57079633f) < 0.001f;
+		if (!settle()) {
+			return false;
+		}
+		player.SetMirrorGuardMode(true);
+		player.UpdateWithControl(0.1f, solids, cameraForward, move);
+		const bool guardMove = std::abs(player.GetPosition().x - 0.22f) < 0.001f &&
+			std::abs(player.GetFacingYaw()) < 0.001f;
+		Player::ControlInput jump{};
+		jump.jumpPressed = true;
+		player.UpdateWithControl(0.05f, solids, cameraForward, jump);
+		const float guardJumpVelocity = player.GetVelocity().y;
+		const bool guardJump = !player.IsGrounded() && std::abs(guardJumpVelocity - 4.0f) < 0.001f;
+		// 空中でも構え中は減速と向き固定を維持し、ジャンプを連続発動しません。
+		const float guardAirStartX = player.GetPosition().x;
+		Player::ControlInput airMove = move;
+		airMove.jumpPressed = true;
+		player.UpdateWithControl(0.05f, solids, cameraForward, airMove);
+		const bool guardAirMove = std::abs(player.GetPosition().x - guardAirStartX - 0.11f) < 0.001f &&
+			std::abs(player.GetFacingYaw()) < 0.001f;
+		const bool noDoubleJump = player.GetVelocity().y < guardJumpVelocity;
+		// 空中で構えを解除すると通常速度と方向転換が戻ります。
+		player.SetMirrorGuardMode(false);
+		const float normalAirStartX = player.GetPosition().x;
+		player.UpdateWithControl(0.05f, solids, cameraForward, move);
+		const bool normalAirMove = std::abs(player.GetPosition().x - normalAirStartX - 0.2f) < 0.001f &&
+			std::abs(player.GetFacingYaw() - 1.57079633f) < 0.001f;
+		if (!settle()) {
+			return false;
+		}
+		player.UpdateWithControl(0.05f, solids, cameraForward, jump);
+		const bool normalJump = !player.IsGrounded() && std::abs(player.GetVelocity().y - 6.1f) < 0.001f;
+		return normalMove && guardMove && guardJump && guardAirMove && noDoubleJump && normalAirMove && normalJump;
+	}
+
 	// 五種類のLightを個別に通し、同じ光が両SwitchとPlayerに届くか本編の判定で調べます。
 	bool CheckAllLightSwitches()
 	{
@@ -161,6 +276,97 @@ namespace
 			waitsNear && movesForward && reachesFar && waitsFar && movesBack && returnsNear && warns && restarts;
 	}
 
+	// 各種類が実際に作った線分の中央にPlayerを置き、種類ごとの接触判定を確認します。
+	bool CheckGeneratedMovingLightContact()
+	{
+		for (int kind = 0; kind < 4; ++kind) {
+			StageHazardLights lights;
+			StageHazardLights::MovingLightPositions positions{};
+			if (kind == 0) { positions.ceilingSweep.push_back({ 0.0f, 4.25f, 0.0f }); }
+			if (kind == 1) { positions.horizontalMove.push_back({ 7.0f, 1.0f, 0.0f }); }
+			if (kind == 2) { positions.bottomPulse.push_back({ 0.0f, -1.98f, 0.0f }); }
+			if (kind == 3) { positions.orbit.push_back({ 0.0f, 0.0f, 0.0f }); }
+			if (!lights.SetMovingLightPositions(std::move(positions))) { return false; }
+			lights.Update(0.0f, nullptr, {});
+			const std::vector<LaserSegment>* segments[] = { &lights.GetCeilingSweepSegments(),
+				&lights.GetHorizontalMoveSegments(), &lights.GetBottomPulseSegments(), &lights.GetOrbitSegments() };
+			if (segments[kind]->empty()) { return false; }
+			const LaserSegment& beam = segments[kind]->front();
+			const Sphere player{ { (beam.start.x + beam.end.x) * 0.5f,
+				(beam.start.y + beam.end.y) * 0.5f, (beam.start.z + beam.end.z) * 0.5f }, 0.25f };
+			lights.Update(0.0f, &player, {});
+			if (!lights.IsPlayerHit() || !lights.IsHitSphere(player)) { return false; }
+		}
+		return true;
+	}
+	// 動くLightを複数置いても描画線分と予告が揃い、上限超過では旧設定を守ります。
+	bool CheckMultipleMovingLights()
+	{
+		StageHazardLights lights;
+		StageHazardLights::MovingLightPositions positions{};
+		positions.ceilingSweep = { { 1.0f, 4.25f, 1.0f }, { 2.0f, 4.25f, 2.0f } };
+		positions.horizontalMove = { { 3.0f, 1.0f, 3.0f }, { 4.0f, 1.0f, 4.0f } };
+		positions.bottomPulse = { { 5.0f, -1.98f, 5.0f }, { 6.0f, -1.98f, 6.0f } };
+		positions.orbit = { { 7.0f, 0.0f, 7.0f }, { 8.0f, 0.0f, 8.0f } };
+		if (!lights.SetMovingLightPositions(positions)) { return false; }
+		lights.Update(0.0f, nullptr, {});
+		const bool active = lights.GetCeilingSweepSegments().size() == 2 &&
+			lights.GetHorizontalMoveSegments().size() == 2 && lights.GetBottomPulseSegments().size() == 2 &&
+			lights.GetOrbitSegments().size() == 6;
+		lights.Update(12.0f, nullptr, {});
+		const bool warning = lights.GetBottomPulseSegments().empty() && lights.GetBottomPulseWarningSegments().size() == 2;
+		positions.ceilingSweep.resize(StageHazardLights::kMaximumMovingLightsPerType + 1);
+		const bool rejected = !lights.SetMovingLightPositions(positions);
+		lights.Update(0.0f, nullptr, {});
+		return active && warning && rejected && lights.GetCeilingSweepSegments().size() == 2;
+	}
+	// 未使用の旧緑Lightを削除後も、その名前が新しい緑Lightを無効にしないことを確認します。
+	bool CheckMovingLightLegacyNameReservation()
+	{
+		LevelLoader::LevelData data{};
+		LevelLoader::ObjectData legacy{};
+		legacy.type = "EMPTY";
+		legacy.name = "OrbitLight1";
+		legacy.objectType = "ORBIT_LIGHT";
+		data.objects.push_back(legacy);
+		int selection = 0;
+		StageLevelEditor editor;
+		StageLevelEditor::Context context{};
+		context.levelData = &data;
+		context.selectedObjectIndex = &selection;
+		context.applyLevelData = [](bool) { return true; };
+		if (!editor.AddMovingLight(context, 4)) { return false; }
+		selection = 0;
+		if (!editor.RemoveSelectedObject(context)) { return false; }
+		if (!editor.AddMovingLight(context, 4) || selection < 0 ||
+			data.objects[selection].name == "OrbitLight1" || data.objects[selection].objectType != "ORBIT_LIGHT") { return false; }
+		// 四組まで追加し、五組目ではデータと選択が変わらないことを確認します。
+		if (!editor.AddMovingLight(context, 4) || !editor.AddMovingLight(context, 4)) { return false; }
+		const auto countBefore = data.objects.size();
+		const int selectionBefore = selection;
+		return !editor.AddMovingLight(context, 4) && data.objects.size() == countBefore && selection == selectionBefore;
+	}
+	// 固定鏡のないStageでも、JSONの固定Lightだけが反射とPlayer接触へ届くことを確認します。
+	bool CheckStaticLightWithoutFixedMirror()
+	{
+		StageHazardLights lights;
+		lights.Update(0.0f, nullptr, {});
+		lights.SetStaticLights({ { { 0.0f, 0.0f, 0.0f }, { 5.0f, 0.0f, 0.0f }, false, 0 } });
+		const MyMath::Sphere player{ { 2.0f, 0.0f, 0.0f }, 0.5f };
+		bool reflected = false;
+		lights.UpdateStaticOnly(&player, [&reflected](const std::vector<LaserSegment>& segments)
+		{
+			reflected = true;
+			return segments;
+		});
+		const bool valid = reflected && lights.GetStaticSegments().size() == 1 && lights.IsPlayerHit() &&
+			lights.IsHitSphere(player) && lights.GetCeilingSweepSegments().empty() &&
+			lights.GetHorizontalMoveSegments().empty() && lights.GetBottomPulseSegments().empty() &&
+			lights.GetBottomPulseWarningSegments().empty() && lights.GetOrbitSegments().empty();
+		lights.SetStaticLights({});
+		lights.UpdateStaticOnly(&player, {});
+		return valid && lights.GetStaticSegments().empty() && !lights.IsPlayerHit();
+	}
 	// 本編Playerを動かさず、接触一回・一秒の上昇・復帰後の再開を検証します。
 	bool CheckStageLightDeath()
 	{
@@ -169,9 +375,11 @@ namespace
 		player.SetMirrorGuardMode(true);
 		StageLightWarning warning;
 		StageLightDeath death;
+		const bool startsFull = death.GetRemainingHp() == 3 && death.GetDisplayedHp() == 3;
 		death.Begin(player, warning);
 		death.Begin(player, warning);
-		const bool countedOnce = death.IsPlaying() && death.GetDeathCount() == 1 &&
+		const bool countedOnce = death.IsPlaying() && death.GetDeathCount() == 1 && death.GetRemainingHp() == 2 &&
+			death.GetDisplayedHp() == 3 &&
 			!player.IsMirrorGuardMode() &&
 			death.GetStartPosition().x == 2.0f &&
 			death.GetStartPosition().y == 3.0f;
@@ -183,12 +391,87 @@ namespace
 		const bool remainsCompleted = death.Update(player, warning, 0.1f) &&
 			death.IsPlaying() && death.GetDeathCount() == 1;
 		death.CompleteRespawn();
-		const bool resumed = !death.IsPlaying() && death.GetDeathCount() == 1;
+		const bool resumed = !death.IsPlaying() && death.GetDeathCount() == 1 && death.GetDisplayedHp() == 2;
 		death.Begin(player, warning);
-		const bool nextContact = death.IsPlaying() && death.GetDeathCount() == 2;
+		const bool nextContact = death.IsPlaying() && death.GetDeathCount() == 2 && death.GetRemainingHp() == 1 &&
+			death.GetDisplayedHp() == 2;
+		death.CompleteRespawn();
+		const bool secondRespawn = death.GetDisplayedHp() == 1;
+		death.Begin(player, warning);
+		const bool depleted = death.IsPlaying() && death.GetDeathCount() == 3 && death.GetRemainingHp() == 0 &&
+			death.GetDisplayedHp() == 1 && death.Update(player, warning, 1.0f) && death.GetDisplayedHp() == 1;
 		death.Reset();
-		return countedOnce && rising && completed && remainsCompleted && resumed && nextContact &&
-			!death.IsPlaying() && death.GetDeathCount() == 0;
+		return startsFull && countedOnce && rising && completed && remainsCompleted && resumed && nextContact &&
+			secondRespawn && depleted && !death.IsPlaying() && death.GetDeathCount() == 0 &&
+			death.GetRemainingHp() == 3 && death.GetDisplayedHp() == 3;
+	}
+
+	// 境界の直上では生存し、-10以下では一度だけ死亡として数えることを確認します。
+	bool CheckFallDeath()
+	{
+		Player player;
+		StageLightWarning warning;
+		StageLightDeath death;
+		player.SetPosition({ 0.0f, -9.99f, 0.0f });
+		if (death.BeginIfFallen(player, warning) || death.GetDeathCount() != 0) { return false; }
+		player.SetPosition({ 0.0f, -10.0f, 0.0f });
+		if (!death.BeginIfFallen(player, warning) || !death.IsPlaying() || death.GetRemainingHp() != 2 ||
+			death.GetDisplayedHp() != 3) { return false; }
+		return !death.BeginIfFallen(player, warning) && death.GetDeathCount() == 1;
+	}
+
+	// 描画前の実SpriteでHP切替と案内の待機・フェード・操作時消去を確認します。
+	bool CheckHpAndHint(StagePauseOverlay& overlay)
+	{
+		if (overlay.GetHpSprites().size() != 2 || overlay.GetTabSprites().size() != 1) {
+			return false;
+		}
+		bool ok = overlay.SetRemainingHp(3) && overlay.SetRemainingHp(2) &&
+			overlay.SetRemainingHp(1) && !overlay.SetRemainingHp(0) &&
+			!overlay.SetRemainingHp(4) && overlay.SetRemainingHp(3);
+		// 中間地点の前後で案内画像が変わり、選択中だけ明るいことを確かめます。
+		const auto& pause = overlay.GetPauseSprites();
+		if (pause.size() != 5) { return false; }
+		ok = ok && overlay.SetCheckpointReached(true) && pause[2]->GetTextureLeftTop().x == 351.0f;
+		ok = ok && overlay.SetCheckpointReached(false) && pause[2]->GetTextureLeftTop().x == 339.0f;
+		overlay.SetPauseSelection(1);
+		ok = ok && pause[2]->GetColor().x == 1.0f && pause[1]->GetColor().x == 0.40f && pause[3]->GetColor().x == 0.40f;
+		overlay.SetPauseSelection(0);
+		overlay.Update(1280.0f, 720.0f, 2.9f, false, true);
+		const auto& tab = overlay.GetTabSprites().front();
+		ok = ok && tab->GetColor().w == 0.0f && tab->GetPosition().x > 640.0f;
+		overlay.Update(1280.0f, 720.0f, 0.5f, false, true);
+		ok = ok && tab->GetColor().w > 0.0f && tab->GetColor().w < 0.40f;
+		overlay.Update(1280.0f, 720.0f, 0.0f, true, true);
+		ok = ok && tab->GetColor().w == 0.0f;
+		overlay.Update(1280.0f, 720.0f, 5.0f, false, false);
+		return ok && tab->GetColor().w == 0.0f;
+	}
+
+	// 独立した検証先で保存と再読込を行い、壊れた記録を上書きしないことも確認します。
+	bool CheckStageProgress()
+	{
+		const auto directory = std::filesystem::path("logs") /
+			("stage_progress_smoke_" + std::to_string(GetCurrentProcessId()) + "_" + std::to_string(GetTickCount64()));
+		std::error_code error;
+		if (!std::filesystem::create_directories(directory, error) || error) { return false; }
+		const auto path = directory / "progress.json";
+		StageProgress first(path);
+		if (!first.Load() || !first.IsStageUnlocked(1) || first.IsStageUnlocked(2) ||
+			first.IsStageCleared(1) || first.RecordClear(0) || !first.RecordClear(1) ||
+			!first.IsStageCleared(1) || !first.IsStageUnlocked(2)) { return false; }
+		StageProgress reloaded(path);
+		if (!reloaded.Load() || !reloaded.IsStageCleared(1) || !reloaded.IsStageUnlocked(2) ||
+			!reloaded.SetRetryStageId(1) || !reloaded.RecordClear(1) ||
+			!reloaded.IsStageCleared(1) || reloaded.GetRetryStageId() != 1) { return false; }
+		const auto brokenPath = directory / "broken.json";
+		{ std::ofstream broken(brokenPath); if (!broken || !(broken << "invalid progress")) { return false; } }
+		StageProgress broken(brokenPath);
+		if (broken.Load() || broken.RecordClear(1)) { return false; }
+		std::ifstream input(brokenPath);
+		std::string content;
+		std::getline(input, content);
+		return content == "invalid progress";
 	}
 
 	// 同じタグの空モデルを飛ばし、最初の有効モデルのTransformだけを取得できるか確認します。
@@ -197,17 +480,17 @@ namespace
 		StageMapRuntime runtime;
 		StageMapRuntime::RuntimeObject missingVisual{};
 		missingVisual.tag = "Goal";
-		runtime.GetObjects().push_back(std::move(missingVisual));
+		StageMapRuntimeSmokeAccess::Add(runtime, std::move(missingVisual));
 		StageMapRuntime::RuntimeObject first{};
 		first.tag = "Goal";
 		first.visual = std::make_unique<Engine::Object3d>();
 		first.visual->SetTranslate({ 2.0f, 3.0f, 4.0f });
-		runtime.GetObjects().push_back(std::move(first));
+		StageMapRuntimeSmokeAccess::Add(runtime, std::move(first));
 		StageMapRuntime::RuntimeObject second{};
 		second.tag = "Goal";
 		second.visual = std::make_unique<Engine::Object3d>();
 		second.visual->SetTranslate({ 8.0f, 9.0f, 10.0f });
-		runtime.GetObjects().push_back(std::move(second));
+		StageMapRuntimeSmokeAccess::Add(runtime, std::move(second));
 		const Transform* found = runtime.FindTransformByTag("Goal");
 		const bool firstValid = found && found->translate.x == 2.0f &&
 			found->translate.y == 3.0f && found->translate.z == 4.0f;
@@ -228,8 +511,7 @@ namespace
 		runtimeObject.visual->SetScale({ 1.0f, 1.0f, 1.0f });
 		runtimeObject.hasBoxCollider = true;
 		runtimeObject.collider.SetLocalShape({}, { 1.0f, 1.0f, 1.0f });
-		mapRuntime.GetObjects().push_back(std::move(runtimeObject));
-		ObbCollider& collider = mapRuntime.GetObjects().front().collider;
+		StageMapRuntimeSmokeAccess::Add(mapRuntime, std::move(runtimeObject));
 		StageCollisionWorld collisionWorld;
 		StageCollisionWorld::Context context{};
 		context.floor = &floor;
@@ -239,13 +521,12 @@ namespace
 		const bool enabledIsSolid = collisionWorld.GetSolidObbs().size() == 2 &&
 			collisionWorld.GetCameraBoundaryObbs().size() == 1 &&
 			collisionWorld.GetLightBlockingObbs().size() == 2;
-		collider.SetEnabled(false);
+		StageMapRuntimeSmokeAccess::SetColliderFlags(mapRuntime, false, false);
 		collisionWorld.Rebuild(context);
 		const bool disabledIsIgnored = collisionWorld.GetSolidObbs().size() == 1 &&
 			collisionWorld.GetCameraBoundaryObbs().empty() &&
 			collisionWorld.GetLightBlockingObbs().size() == 1;
-		collider.SetEnabled(true);
-		collider.SetTrigger(true);
+		StageMapRuntimeSmokeAccess::SetColliderFlags(mapRuntime, true, true);
 		collisionWorld.Rebuild(context);
 		const bool triggerIsIgnored = collisionWorld.GetSolidObbs().size() == 1 &&
 			collisionWorld.GetCameraBoundaryObbs().empty() &&
@@ -304,6 +585,45 @@ namespace
 	}
 
 	// Editorの再構築失敗時は元へ戻し、成功した一括削除も明示保存前のメモリだけに留めます。
+	// ギズモの適用が失敗した際、中間地点と連動する鏡が両方とも復元されるか確認します。
+	bool CheckViewportTransformRollback()
+	{
+		LevelLoader::LevelData data{};
+		LevelLoader::ObjectData checkpoint{};
+		checkpoint.name = "Checkpoint";
+		checkpoint.objectType = "CHECKPOINT";
+		checkpoint.translation = { 1.0f, 2.0f, 3.0f };
+		LevelLoader::ObjectData mirror{};
+		mirror.name = "ReturnA";
+		mirror.objectType = "CHECKPOINT_MIRROR";
+		mirror.checkpointId = checkpoint.name;
+		mirror.translation = { 4.0f, 5.0f, 6.0f };
+		data.objects = { checkpoint, mirror };
+		Transform transform{};
+		transform.translate = { 11.0f, 12.0f, 13.0f };
+		transform.scale = { 1.0f, 1.0f, 1.0f };
+		int applyCount = 0;
+		bool sawCandidate = false;
+		bool sawRestored = false;
+		StageEditViewport::Context context{};
+		context.levelData = &data;
+		context.applyEdits = [&]() {
+			++applyCount;
+			if (applyCount == 1) {
+				sawCandidate = data.objects[0].translation.x == 11.0f && data.objects[1].translation.x == 14.0f;
+				return false;
+			}
+			sawRestored = data.objects[0].translation.x == 1.0f && data.objects[1].translation.x == 4.0f;
+			return true;
+		};
+		const bool accepted = StageEditViewport::ApplyObjectTransform(context, "Checkpoint", transform);
+		const bool rollbackOk = !accepted && applyCount == 2 && sawCandidate && sawRestored &&
+			data.objects[0].translation.y == 2.0f && data.objects[1].translation.z == 6.0f;
+		context.applyEdits = []() { return true; };
+		const bool moved = StageEditViewport::ApplyObjectTransform(context, "Checkpoint", transform);
+		return rollbackOk && moved && data.objects[0].translation.x == 11.0f &&
+			data.objects[1].translation.x == 14.0f && data.objects[1].translation.z == 16.0f;
+	}
 	bool CheckStageEditorFailureRollback()
 	{
 		LevelLoader::LevelData levelData{};
@@ -347,7 +667,7 @@ namespace
 		context.applyLevelData = [](bool) { return true; };
 		const std::string clearMessage = editor.ClearEditorAddedObjects(context);
 		const bool clearedOnlyInMemory = levelData.objects.size() == 1 &&
-			levelData.objects.front().name == "Existing" && selectedIndex == 0 &&
+			levelData.objects.front().name == "Existing" && selectedIndex == -1 &&
 			status == "Models cleared in memory. Press Save Map to keep it." &&
 			clearMessage == status;
 		return removeRejected && clearRejected && addRejected && pairRejected &&
@@ -403,7 +723,7 @@ namespace
 			expectedMax.y = (std::max)(expectedMax.y, vertex.position.y);
 			expectedMax.z = (std::max)(expectedMax.z, vertex.position.z);
 		}
-		runtime.GetObjects().push_back(std::move(runtimeObject));
+		StageMapRuntimeSmokeAccess::Add(runtime, std::move(runtimeObject));
 		StageLevelEditor::Context context{};
 		context.levelData = &levelData;
 		context.selectedObjectIndex = &selectedIndex;
@@ -411,7 +731,7 @@ namespace
 		context.applyLevelData = [&](bool rebuild)
 		{
 			if (rebuild) {
-				runtime.GetObjects().front().sourceName = levelData.objects[1].name;
+				StageMapRuntimeSmokeAccess::Rename(runtime, levelData.objects[1].name);
 			}
 			runtime.ApplyEdits({ &levelData.objects[1] });
 			return true;
@@ -551,10 +871,14 @@ void Stage1GameplaySmoke::Initialize(const InitializeContext& context)
 
 	VerifyColliderAndEditorContracts(context.object3dCommon);
 	// 演出の更新値は独立Playerで確認し、実プレイ中の移動や死亡回数を変えません。
-	gameplaySmokeLightDeathState_ = CheckStageLightDeath();
+	gameplaySmokeLightDeathState_ = CheckStageLightDeath() && CheckFallDeath();
+	gameplaySmokeHpAndHint_ = context.pauseOverlay && CheckHpAndHint(*context.pauseOverlay);
+	gameplaySmokeStageProgress_ = CheckStageProgress();
+	gameplaySmokePauseTransitions_ = context.verifyPauseTransitions && context.verifyPauseTransitions();
+	gameplaySmokeMirrorRecovery_ = context.verifyMirrorRecovery && context.verifyMirrorRecovery();
 	// 実際のStage配置やPlayerに影響させず、危険Lightの周期だけを確認します。
-	gameplaySmokeHazardTiming_ = CheckHazardLightTiming();
-	gameplaySmokeAllLightSwitches_ = CheckAllLightSwitches();
+	gameplaySmokeHazardTiming_ = CheckHazardLightTiming() && CheckGeneratedMovingLightContact() && CheckMultipleMovingLights() && CheckMovingLightLegacyNameReservation();
+	gameplaySmokeAllLightSwitches_ = CheckAllLightSwitches() && CheckGimmickDispatch() && CheckStaticLightWithoutFixedMirror();
 	if (context.hazardLights && context.lightPuzzle && context.reflectHazardSegments &&
 		!context.hazardLights->GetStaticLightSources().empty()) {
 		const LaserSegment& source = context.hazardLights->GetStaticLightSources().front();
@@ -741,14 +1065,17 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 		tiltedProbeSegments[1].end.z - tiltedProbeSegments[1].start.z > 0.50f;
 	// 長押しを離しても、短押し扱いになって表裏が切り替わらないことを確認します。
 	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
-	// 横持ちのままEで置き、Model・反射面・Colliderを縦向きへそろえてから拾い直します。
+	// 横持ちのままEで置き、Model・反射面・Colliderの向きが保たれることを確認します。
 	const Vector3 horizontalDropPosition = carryableMirror_->GetMirror().GetCenter();
+	const Vector3 horizontalDropNormal = carryableMirror_->GetMirror().GetNormal();
+	const Vector3 horizontalDropRotation = carryableMirror_->GetObject().GetRotate();
 	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, true);
-	gameplaySmokeDroppedHorizontalMirrorUpright_ =
+	gameplaySmokeDroppedHorizontalMirrorPreserved_ =
 		!carryableMirror_->IsCarried() &&
-		std::abs(carryableMirror_->GetObject().GetTransform().rotate.x) < 0.001f &&
-		std::abs(carryableMirror_->GetMirror().GetNormal().y) < 0.001f &&
-		carryableMirror_->GetObb().orientations[1].y > 0.99f &&
+		Length(Subtract(carryableMirror_->GetMirror().GetNormal(), horizontalDropNormal)) < 0.001f &&
+		Length(Subtract(carryableMirror_->GetObject().GetRotate(), horizontalDropRotation)) < 0.001f &&
+		carryableMirror_->IsPlacedHorizontally() &&
+		std::abs(carryableMirror_->GetMirror().GetNormal().y) > 0.5f &&
 		Length(Subtract(carryableMirror_->GetMirror().GetCenter(), horizontalDropPosition)) < 0.001f &&
 		carryableMirror_->CanBePickedUp(horizontalDropPosition) &&
 		!carryableMirror_->CanBePickedUp({ horizontalDropPosition.x + 5.0f,
@@ -882,6 +1209,16 @@ void Stage1GameplaySmoke::VerifyColliderAndEditorContracts(Engine::Object3dCommo
 	secondObbCollider.SyncTransform({ { 1.0f, 1.0f, 1.0f }, {}, { 2.5f, 0.0f, 0.0f } });
 	const bool detectsObbObbOverlap =
 		overlappingObbCollider.Check(secondObbCollider).isCollision;
+	// 基底Collider経由でも同じ結果と、呼び出し側の押し出し方向を保ちます。
+	const Collider& baseSphere = firstSphereCollider;
+	const Collider& baseBox = overlappingObbCollider;
+	const Collider& baseSecondBox = secondObbCollider;
+	const Collider& baseDisabledSphere = overlappingSphereCollider;
+	const Collision::CollisionInfo baseSphereToBox = baseSphere.Check(baseBox);
+	const Collision::CollisionInfo baseBoxToSphere = baseBox.Check(baseSphere);
+	const bool polymorphicChecks = baseSphereToBox.isCollision && baseBoxToSphere.isCollision &&
+		Dot(baseSphereToBox.normal, baseBoxToSphere.normal) < -0.99f &&
+		baseBox.Check(baseSecondBox).isCollision && !baseSphere.Check(baseDisabledSphere).isCollision;
 	// Player利用側ではColliderの取り出しを省き、Player自身へ判定を依頼できます。
 	ObbCollider playerProbeCollider{};
 	playerProbeCollider.SetLocalShape({}, { 2.0f, 2.0f, 2.0f });
@@ -904,12 +1241,14 @@ void Stage1GameplaySmoke::VerifyColliderAndEditorContracts(Engine::Object3dCommo
 		detectsSphereObbOverlap &&
 		detectsObbSphereOverlap &&
 		detectsObbObbOverlap &&
+		polymorphicChecks &&
 		playerChecksObbDirectly &&
 		playerChecksSphereDirectly;
+	gameplaySmokePlayerMovementStates_ = CheckPlayerMovementStates(object3dCommon);
 	gameplaySmokeStageMapColliderFlags_ = CheckStageMapColliderFlags();
 	gameplaySmokeStageMapTransformLookup_ = CheckStageMapTransformLookup();
 	gameplaySmokeMirrorEditAtomicity_ = CheckMirrorEditsRejectPartialUpdate();
-	gameplaySmokeStageEditorRollback_ = CheckStageEditorFailureRollback();
+	gameplaySmokeStageEditorRollback_ = CheckStageEditorFailureRollback() && CheckViewportTransformRollback();
 	gameplaySmokeStageEditorModelMetadata_ = CheckStageEditorModelMetadata(
 		object3dCommon, gameplaySmokeStageEditorPlayerCollision_);
 	gameplaySmokeStageEditorMirrorSync_ = CheckStageEditorMirrorSynchronization();
@@ -946,9 +1285,35 @@ void Stage1GameplaySmoke::VerifyEnemyManagerOwnership(Engine::Object3dCommon* ob
 	// 同じManagerを再利用しても、前のステージのEnemyを残さないことを確認します。
 	enemyManager.Initialize(object3dCommon);
 	const bool initializeClearsEnemies = enemyManager.GetCount() == 0;
+	// 異なる派生敵も基底型経由で更新・描画・破棄されることを、本編の敵を追加せずに確認します。
+	class ProbeEnemy final : public BaseEnemy
+	{
+	public:
+		ProbeEnemy(int& updates, int& draws, bool& destroyed)
+			: updates_(updates), draws_(draws), destroyed_(destroyed) {}
+		~ProbeEnemy() override { destroyed_ = true; }
+		void Update(const Object3dRenderContext&) override { ++updates_; }
+		void Draw() const override { ++draws_; }
+	private:
+		int& updates_;
+		int& draws_;
+		bool& destroyed_;
+	};
+	int updateCount = 0;
+	int drawCount = 0;
+	bool destroyed = false;
+	BaseEnemy* probe = enemyManager.Add(std::make_unique<ProbeEnemy>(updateCount, drawCount, destroyed));
+	const Engine::Object3d::DirectionalLight directional{};
+	const Engine::Object3d::PointLight point{};
+	const Engine::Object3d::SpotLight spot{};
+	const Object3dRenderContext renderContext(nullptr, directional, point, spot);
+	enemyManager.Update(renderContext);
+	enemyManager.Draw();
+	const bool polymorphicDispatch = probe && enemyManager.GetBaseEnemy(0) == probe &&
+		enemyManager.GetEnemy(0) == nullptr && updateCount == 1 && drawCount == 1;
 	enemyManager.Clear();
 	gameplaySmokeEnemyManagerSpawn_ =
-		hasExpectedSpawnedEnemies && enemyChecksEnemyDirectly && initializeClearsEnemies &&
+		hasExpectedSpawnedEnemies && enemyChecksEnemyDirectly && initializeClearsEnemies && polymorphicDispatch && destroyed &&
 		enemyManager.GetCount() == 0;
 }
 
@@ -1414,9 +1779,14 @@ void Stage1GameplaySmoke::FinishWhenReady()
 
 	const bool success =
 		gameplaySmokeSphereColliderApi_ &&
+		gameplaySmokePlayerMovementStates_ &&
 		gameplaySmokeStageMapColliderFlags_ &&
 		gameplaySmokeStageMapTransformLookup_ &&
 		gameplaySmokeLightDeathState_ &&
+		gameplaySmokeHpAndHint_ &&
+		gameplaySmokeStageProgress_ &&
+		gameplaySmokePauseTransitions_ &&
+		gameplaySmokeMirrorRecovery_ &&
 		gameplaySmokeHazardTiming_ &&
 		gameplaySmokeAllLightSwitches_ &&
 		gameplaySmokeStaticLightsLoaded_ &&
@@ -1433,7 +1803,7 @@ void Stage1GameplaySmoke::FinishWhenReady()
 		gameplaySmokeEnemyManagerSpawn_ &&
 		gameplaySmokePickedUpMirror_ &&
 		gameplaySmokeDroppedMirror_ &&
-		gameplaySmokeDroppedHorizontalMirrorUpright_ &&
+		gameplaySmokeDroppedHorizontalMirrorPreserved_ &&
 		gameplaySmokeMirrorRespawn_ &&
 		gameplaySmokeDroppedMirrorIsSolid_ &&
 		gameplaySmokeCarryMirrorReflectedLaser_ &&
@@ -1467,9 +1837,13 @@ void Stage1GameplaySmoke::FinishWhenReady()
 	if (log) {
 		log << (success ? "SUCCESS" : "FAILURE")
 			<< ": sphereColliderApi=" << gameplaySmokeSphereColliderApi_
+			<< " playerMovementStates=" << gameplaySmokePlayerMovementStates_
 			<< " stageMapColliderFlags=" << gameplaySmokeStageMapColliderFlags_
 			<< " stageMapTransformLookup=" << gameplaySmokeStageMapTransformLookup_
 			<< " lightDeathState=" << gameplaySmokeLightDeathState_
+			<< " hpAndHint=" << gameplaySmokeHpAndHint_ << " stageProgress=" << gameplaySmokeStageProgress_
+			<< " pauseTransitions=" << gameplaySmokePauseTransitions_
+			<< " mirrorRecovery=" << gameplaySmokeMirrorRecovery_
 			<< " hazardTiming=" << gameplaySmokeHazardTiming_
 			<< " allLightSwitches=" << gameplaySmokeAllLightSwitches_
 			<< " staticLightsLoaded=" << gameplaySmokeStaticLightsLoaded_
@@ -1486,7 +1860,7 @@ void Stage1GameplaySmoke::FinishWhenReady()
 			<< " enemyManager=" << gameplaySmokeEnemyManagerSpawn_
 			<< " picked=" << gameplaySmokePickedUpMirror_
 			<< " dropped=" << gameplaySmokeDroppedMirror_
-			<< " horizontalDropUpright=" << gameplaySmokeDroppedHorizontalMirrorUpright_
+			<< " horizontalDropPreserved=" << gameplaySmokeDroppedHorizontalMirrorPreserved_
 			<< " mirrorRespawn=" << gameplaySmokeMirrorRespawn_
 			<< " droppedMirrorSolid=" << gameplaySmokeDroppedMirrorIsSolid_
 			<< " carryLaser=" << gameplaySmokeCarryMirrorReflectedLaser_

@@ -58,13 +58,15 @@ void DebugScene::InitializeUiSmokeFromEnvironment()
 
 	const bool isAnimationPreviewTest = smokeMode == "walk";
 	const bool isHotReloadTest = smokeMode == "walk-scene-reload";
-	const bool isAnimationSceneTest = smokeMode == "walk-scene" || isHotReloadTest;
+	const bool isQueuedReloadTest = smokeMode == "walk-scene-queued-reload";
+	const bool isAnimationSceneTest = smokeMode == "walk-scene" || isHotReloadTest || isQueuedReloadTest;
 	DebugUiSmoke::Start(
 		uiSmoke_,
 		Engine::CaptureManager::GetInstance()->MakeTimestampString(),
 		isAnimationPreviewTest,
 		isAnimationSceneTest,
 		isHotReloadTest);
+	uiSmoke_.isQueuedReloadTest = isQueuedReloadTest;
 }
 
 // UI変更後のParticle Effectと、Sceneを操作する二種類の自動確認を更新します。

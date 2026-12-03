@@ -3,6 +3,7 @@
 #include "SceneEditorShelfMessages.h"
 #include "SceneEditorViewportMath.h"
 #include "TextureManager.h"
+#include "Logger.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -48,6 +49,14 @@ namespace {
 		return statistics;
 	}
 
+	// 棚の分類と素材の種類を照合し、一覧と選択状態で同じ条件を使います。
+	bool MatchesShelfFilter(const SceneEditor::ShelfEntry& entry, SceneEditor::ShelfFilter filter)
+	{
+		return filter == SceneEditor::ShelfFilter::All ||
+			(filter == SceneEditor::ShelfFilter::Models && !entry.isTexture) ||
+			(filter == SceneEditor::ShelfFilter::Textures && entry.isTexture);
+	}
+
 	// ShelfStateが保持する選択名から、実際の表示項目を返します。
 	const SceneEditor::ShelfEntry* FindSelectedShelfEntry(const SceneEditor::ShelfState& state)
 	{
@@ -64,7 +73,7 @@ namespace {
 	// モデルまたはTextureをSceneへ追加・Previewできる状態かを返します。
 	bool IsShelfEntryLoadable(const SceneEditor::ShelfEntry* entry)
 	{
-		return entry != nullptr && (entry->canLoad || entry->isTexture);
+		return entry != nullptr && (entry->canLoad || (entry->isTexture && entry->textureReady));
 	}
 
 	// 削除済みObjectを選択したままにならないよう、Viewportの選択状態を安全に戻します。
@@ -265,6 +274,33 @@ namespace {
 
 }
 
+// 選択した画像を優先し、棚を使うフレームに一枚ずつ準備して待ち時間を分散します。
+void SceneEditor::PrepareOneShelfTexture(ShelfState& state)
+{
+	const auto needsPreparation = [](const SceneEditor::ShelfEntry& entry) {
+		return entry.isTexture && !entry.textureReady && !entry.textureFailed;
+	};
+	auto selected = std::find_if(state.entries.begin(), state.entries.end(), [&](const SceneEditor::ShelfEntry& entry) {
+		return entry.fileName == state.selectedEntry && needsPreparation(entry);
+	});
+	if (selected == state.entries.end()) {
+		selected = std::find_if(state.entries.begin(), state.entries.end(), needsPreparation);
+	}
+	if (selected == state.entries.end()) { return; }
+
+	Engine::TextureManager* textures = Engine::TextureManager::GetInstance();
+	if (!textures->LoadTexture(selected->textureFilePath)) {
+		selected->textureFailed = true;
+		Logger::Log("SceneEditor: shelf texture load failed: " + selected->textureFilePath);
+		return;
+	}
+	selected->textureSrvIndex = textures->GetSrvIndex(selected->textureFilePath);
+	const DirectX::TexMetadata& metadata = textures->GetMetaData(selected->textureFilePath);
+	selected->textureSize = { static_cast<float>(metadata.width), static_cast<float>(metadata.height) };
+	selected->textureReady = true;
+}
+
+// 棚を描画し、準備できた素材だけを追加・プレビューの対象にします。
 void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callbacks)
 {
 #ifdef USE_IMGUI
@@ -278,6 +314,8 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		return;
 	}
 
+	// モデルだけを表示中は画像プレビューの読込を進めず、編集の引っ掛かりを抑えます。
+	if (state.filter != ShelfFilter::Models) { PrepareOneShelfTexture(state); }
 	ShelfStatistics statistics = CalculateShelfStatistics(state.entries);
 	const ShelfEntry* selectedEntry = FindSelectedShelfEntry(state);
 	bool hasLoadableSelection = IsShelfEntryLoadable(selectedEntry);
@@ -290,6 +328,18 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		selectedEntry = FindSelectedShelfEntry(state);
 		hasLoadableSelection = IsShelfEntryLoadable(selectedEntry);
 		state.message = "Refreshed " + callbacks.sceneLabel + " resources: " + std::to_string(state.entries.size()) + " shelf item(s) found.";
+	}
+	// 分類を変えたら、見えていない古い選択を追加しないよう解除します。
+	int selectedFilter = static_cast<int>(state.filter);
+	const char* filterNames[] = { "All", "3D Models", "2D Textures" };
+	ImGui::SetNextItemWidth(150.0f);
+	if (ImGui::Combo("Show##ShelfFilter", &selectedFilter, filterNames, IM_ARRAYSIZE(filterNames))) {
+		state.filter = static_cast<ShelfFilter>(selectedFilter);
+		if (selectedEntry && !MatchesShelfFilter(*selectedEntry, state.filter)) {
+			state.selectedEntry.clear();
+			selectedEntry = nullptr;
+			hasLoadableSelection = false;
+		}
 	}
 	if (callbacks.drawExtraToolbar) {
 		callbacks.drawExtraToolbar();
@@ -325,7 +375,10 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		ImGui::EndDisabled();
 		ImGui::SameLine();
 	}
-	ImGui::BeginDisabled(!hasLoadableSelection);
+	// Sceneが対応する素材だけ追加を許し、未対応の操作を失敗ボタンとして見せません。
+	const bool canAddSelection = hasLoadableSelection && (selectedEntry->isTexture
+		? static_cast<bool>(callbacks.addTexture) : static_cast<bool>(callbacks.addModel));
+	ImGui::BeginDisabled(!canAddSelection);
 	if (ImGui::SmallButton(("Add Selected to " + callbacks.sceneLabel).c_str())) {
 		if (selectedEntry->isTexture) {
 			const bool success = callbacks.addTexture && callbacks.addTexture(selectedEntry->textureFilePath);
@@ -340,7 +393,7 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 	}
 	ImGui::EndDisabled();
 	if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-		ImGui::SetTooltip(hasLoadableSelection ? "Add the selected card to the scene." : "Select a loadable model or texture card first.");
+		ImGui::SetTooltip(!hasLoadableSelection ? "Select a prepared model or texture card first." : (canAddSelection ? "Add the selected card to the scene." : "This scene does not support adding the selected item type."));
 	}
 	ImGui::Separator();
 
@@ -353,10 +406,15 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 
 	if (state.entries.empty()) {
 		ImGui::TextDisabled("No supported model or texture files were found under resources.");
+	} else if (std::none_of(state.entries.begin(), state.entries.end(), [&](const ShelfEntry& entry) {
+		return MatchesShelfFilter(entry, state.filter);
+	})) {
+		ImGui::TextDisabled("No items in this category. Change Show to see other resources.");
 	}
 
 	size_t cardIndex = 0;
 	for (const ShelfEntry& entry : state.entries) {
+		if (!MatchesShelfFilter(entry, state.filter)) { continue; }
 		if (cardIndex > 0 && cardIndex % cardsPerRow != 0) {
 			ImGui::SameLine();
 		}
@@ -371,7 +429,7 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		if (clicked) {
 			state.selectedEntry = entry.fileName;
 		}
-		if (doubleClicked && entry.isTexture) {
+		if (doubleClicked && entry.isTexture && entry.textureReady && (callbacks.addTexture || (callbacks.previewOnDoubleClick && callbacks.previewEntry))) {
 			state.selectedEntry = entry.fileName;
 			if (callbacks.previewOnDoubleClick && callbacks.previewEntry) {
 				const bool success = callbacks.previewEntry(entry);
@@ -397,7 +455,7 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 			}
 		}
 
-		if (entry.isTexture && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
+		if (entry.isTexture && entry.textureReady && (callbacks.addTexture || callbacks.addTextureAtDropPosition) && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
 			ImGui::SetDragDropPayload("TEXTURE_FILE", entry.textureFilePath.c_str(), entry.textureFilePath.size() + 1);
 			ImGui::Text("Add 2D Texture %s", entry.textureFilePath.c_str());
 			ImGui::EndDragDropSource();
@@ -427,7 +485,11 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		const ImU32 modelColor = entry.hasAnimation
 			? IM_COL32(255, static_cast<int>(190.0f + 50.0f * animationPulse), 70, 255)
 			: IM_COL32(120, 180, 255, 255);
-		if (entry.isTexture) {
+		if (entry.isTexture && !entry.textureReady) {
+			drawList->AddText(ImVec2(previewMin.x + 10.0f, centerY - 7.0f),
+				entry.textureFailed ? IM_COL32(255, 120, 120, 230) : IM_COL32(200, 200, 200, 230),
+				entry.textureFailed ? "Load failed" : "Loading...");
+		} else if (entry.isTexture) {
 			const float previewWidth = previewMax.x - previewMin.x;
 			const float previewHeight = previewMax.y - previewMin.y;
 			const float textureWidth = (std::max)(entry.textureSize.x, 1.0f);
@@ -506,10 +568,18 @@ void SceneEditor::DrawModelShelf(ShelfState& state, const ShelfCallbacks& callba
 		if (hovered) {
 			ImGui::BeginTooltip();
 			ImGui::TextUnformatted(entry.fileName.c_str());
-			if (entry.isTexture) {
+			if (entry.isTexture && !entry.textureReady) {
+				ImGui::TextUnformatted(entry.textureFailed ? "Texture load failed. Use Refresh to retry." : "Preparing texture preview...");
+			} else if (entry.isTexture) {
 				ImGui::Text("2D Texture preview");
 				ImGui::Text("Size: %.0f x %.0f", entry.textureSize.x, entry.textureSize.y);
-				ImGui::Text("Double click: add to scene");
+				if (callbacks.previewOnDoubleClick && callbacks.previewEntry) {
+					ImGui::TextUnformatted("Double click: preview");
+				} else if (callbacks.addTexture) {
+					ImGui::TextUnformatted("Double click: add to scene");
+				} else {
+					ImGui::TextDisabled("This scene does not support adding textures.");
+				}
 			} else if (entry.canLoad) {
 				ImGui::Text("Double click: add to scene");
 				ImGui::Text("Right Inspector: adjust after adding");
@@ -569,6 +639,9 @@ void SceneEditor::DrawViewportEditor(ViewportState& state, const ViewportOptions
 	Engine::Object3d* selectedObject = state.selectedIndex >= 0
 		? options.objects[state.selectedIndex].object
 		: nullptr;
+	// Playerなど所有者へ移動を依頼する物は、回転・拡縮を許しません。
+	const bool ownerHandlesMove = selectedObject && options.objects[state.selectedIndex].ownerHandlesMove;
+	if (ownerHandlesMove) { state.tool = TransformTool::Move; }
 	bool gizmoHovered = false;
 	bool transformChanged = false;
 	Transform changedTransform{};
@@ -672,10 +745,13 @@ void SceneEditor::DrawViewportEditor(ViewportState& state, const ViewportOptions
 							state.activeAxis = -1;
 							return;
 						}
-						selectedObject->SetTranslate(transform.translate);
-						selectedObject->SetRotate(transform.rotate);
-						selectedObject->SetScale(transform.scale);
-						selectedObject->RecordTransformEdit(beforeEdit);
+						// 所有者が位置・Colliderを同期する場合は、直接変更せず通知だけします。
+						if (!ownerHandlesMove) {
+							selectedObject->SetTranslate(transform.translate);
+							selectedObject->SetRotate(transform.rotate);
+							selectedObject->SetScale(transform.scale);
+							selectedObject->RecordTransformEdit(beforeEdit);
+						}
 						transformChanged = true;
 						changedTransform = transform;
 						changedTransformIndex = state.selectedIndex;

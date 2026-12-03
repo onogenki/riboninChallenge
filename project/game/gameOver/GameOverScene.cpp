@@ -1,5 +1,6 @@
 #include "GameOverScene.h"
 #include "GameOverOverlay.h"
+#include "../StageProgress.h"
 
 #include "Camera.h"
 #include "CameraManager.h"
@@ -17,17 +18,19 @@
 #include <dinput.h>
 #include <Windows.h>
 
-int GameOverScene::retryStageId_ = 1;
-
 GameOverScene::GameOverScene() = default;
 GameOverScene::~GameOverScene() = default;
 
 // 不正なIDで存在しないStageを作らないよう、既存Stageの範囲だけを記録します。
 void GameOverScene::SetRetryStageId(int stageId)
 {
-	if (stageId >= 1 && stageId <= 5) {
-		retryStageId_ = stageId;
-	}
+	StageProgress::GetInstance().SetRetryStageId(stageId);
+}
+
+// 現在の再挑戦先を共通の進行管理から取得します。
+int GameOverScene::GetRetryStageId()
+{
+	return StageProgress::GetInstance().GetRetryStageId();
 }
 
 // StageSelectと同じ夜空とGameOver専用の案内をそろえ、素材が欠けた場合は描画へ進めません。
@@ -74,9 +77,9 @@ void GameOverScene::Update()
 		return;
 	}
 	Engine::Input* input = Engine::Input::GetInstance();
-	if (input->TriggerKey(DIK_BACK)) {
+	if (input->TriggerKey(DIK_RETURN)) {
 		isLeaving_ = Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT");
-	} else if (input->TriggerKey(DIK_RETURN)) {
+	} else if (input->TriggerKey(DIK_SPACE)) {
 		isLeaving_ = Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_RETRY");
 	}
 }

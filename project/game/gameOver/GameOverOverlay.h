@@ -16,7 +16,7 @@ public:
 
 	// 三枚をそろえてから描画へ渡し、案内が欠けた画面を表示しないようにします。
 	bool Initialize(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// 画像の透明余白を除き、見出しを上、操作案内を下に並べます。
+	// 画像の透明余白を除き、見出しを上、操作案内を左右に並べます。
 	void Update(float clientWidth, float clientHeight);
 	// Scene終了時に、この画面が所有するSpriteだけを解放します。
 	void Finalize();

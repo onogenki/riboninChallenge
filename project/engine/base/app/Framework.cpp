@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <chrono>
+#include <algorithm>
 #include <exception>
 #include <fstream>
 #include <format>
@@ -183,6 +184,31 @@ void Framework::RequestEnd(int exitCode)
 }
 
 // 終了メッセージを受けたフレームでは、破棄済みWindowを使う更新へ進みません。
+// 資源のReloadと処理時間が落ち着くまで入力を止め、更新と描画は続けます。
+void Framework::UpdateReloadInteraction()
+{
+	const auto now = std::chrono::steady_clock::now();
+	const double frameSeconds = previousFrameTime_ == std::chrono::steady_clock::time_point{}
+		? normalFrameSeconds_ : std::chrono::duration<double>(now - previousFrameTime_).count();
+	previousFrameTime_ = now;
+	const bool queued = Engine::ModelManager::GetInstance()->IsReloadQueued() ||
+		Engine::TextureManager::GetInstance()->IsReloadQueued();
+	if (queued) {
+		reloadInteractionBlocked_ = true;
+		stableFrameSeconds_ = 0.0;
+	} else if (reloadInteractionBlocked_) {
+		// 環境ごとの通常速度を考慮し、短い停止時間が連続した時だけ解除します。
+		const double limit = (std::max)(0.05, normalFrameSeconds_ * 1.75);
+		stableFrameSeconds_ = frameSeconds <= limit ? stableFrameSeconds_ + frameSeconds : 0.0;
+		if (stableFrameSeconds_ >= 0.75) { reloadInteractionBlocked_ = false; }
+	} else {
+		const double sample = std::clamp(frameSeconds, 1.0 / 240.0, 0.5);
+		normalFrameSeconds_ += (sample - normalFrameSeconds_) * 0.05;
+	}
+	input_->SetInteractionBlocked(reloadInteractionBlocked_);
+	imGuiManager_->SetReloadInteractionBlocked(reloadInteractionBlocked_);
+}
+
 void Framework::Update()
 {
 	// Windowを閉じた後のResize・Input・Scene更新を避けるため、ここで戻ります。
@@ -198,12 +224,22 @@ void Framework::Update()
 		RequestEnd(1);
 		return;
 	}
+	UpdateReloadInteraction();
 	input_->Update();
 	Engine::Audio::GetInstance()->Update();
 	PostEffect::GetInstance()->Update(dxCommon_->GetDeltaTime());
-	// モデル・Textureを保存したフレームだけ再読込するため、すべてのSceneで同じ確認を行います。
-	Engine::TextureManager::GetInstance()->UpdateHotReload();
-	Engine::ModelManager::GetInstance()->UpdateHotReload();
+	// 強制Reload中は旧来の「全Model→全Texture」の順序を保ち、各フレームに一件だけ進めます。
+	Engine::ModelManager* modelManager = Engine::ModelManager::GetInstance();
+	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
+	if (modelManager->IsReloadQueued()) {
+		modelManager->UpdateHotReload();
+	} else if (textureManager->IsReloadQueued()) {
+		textureManager->UpdateHotReload();
+	} else {
+		// 強制Reload以外は、従来どおりTextureとModelの順に保存時刻を確認します。
+		textureManager->UpdateHotReload();
+		modelManager->UpdateHotReload();
+	}
 
 	//マネージャーにシーンの更新(と切り替え)を任せる
 	Engine::SceneManager::GetInstance()->Update();

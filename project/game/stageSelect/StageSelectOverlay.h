@@ -14,9 +14,9 @@ public:
 	StageSelectOverlay();
 	~StageSelectOverlay();
 
-	// 三枚の画像とSpriteをそろえ、欠けた案内を描画へ渡さないようにします。
+	// 戻る・Space案内と見出しをそろえ、欠けた案内を描画へ渡さないようにします。
 	bool Initialize(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// 透明余白を除いた案内を左上・下中央、見出しを上中央へ配置します。
+	// 戻る案内を左上、見出しを上中央、Spaceを下中央へ配置します。
 	void Update(float clientWidth, float clientHeight);
 	// Scene終了時に所有するSpriteを解放します。
 	void Finalize();

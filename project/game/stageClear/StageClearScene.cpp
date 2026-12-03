@@ -47,7 +47,7 @@ void StageClearScene::Initialize()
 	isReady_ = true;
 }
 
-// 背景と案内に加えて入場時の白画面を薄くし、Game ViewのBackspaceを判定します。
+// 背景と案内に加えて白画面を薄くし、Game ViewでEnter・Spaceを判定します。
 void StageClearScene::Update()
 {
 	if (!isReady_) {
@@ -61,9 +61,16 @@ void StageClearScene::Update()
 		static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight()));
 	ImGuiManager::GetInstance()->Begin("StageClear");
 	ImGuiManager::GetInstance()->End();
-	if (!isLeaving_ && ImGuiManager::GetInstance()->IsGameViewActive() &&
-		Engine::Input::GetInstance()->TriggerKey(DIK_BACK)) {
-		isLeaving_ = Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT");
+	if (!isLeaving_ && ImGuiManager::GetInstance()->IsGameViewActive()) {
+		Engine::Input* input = Engine::Input::GetInstance();
+		// EnterはクリアしたStageを再挑戦し、Spaceは選択画面へ戻ります。
+		if (input->TriggerKey(DIK_RETURN)) {
+			isLeaving_ = Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_RETRY");
+			if (isLeaving_) { Logger::Log("StageClear: retry requested."); }
+		} else if (input->TriggerKey(DIK_SPACE)) {
+			isLeaving_ = Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT");
+			if (isLeaving_) { Logger::Log("StageClear: stage selection requested."); }
+		}
 	}
 }
 

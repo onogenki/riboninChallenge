@@ -11,10 +11,12 @@
 namespace Engine { class DirectXCommon; }
 namespace Engine { class Object3dCommon; }
 namespace Engine { class SrvManager; }
+class Object3dRenderContext;
+class StageEditViewport;
 
 // 部屋やPlayerを映す、大型Mirrorです。
 // 一枚ごとに専用の反射Cameraと描画先Textureを持ちます。
-class FixedMirror
+class FixedMirror : public MirrorSurface
 {
 public:
 	bool Initialize(
@@ -42,13 +44,15 @@ public:
 	// Cameraが鏡の表側にいる時だけ、反射Textureを表示します。
 	void DrawSurface(const Engine::Camera& camera);
 
-	Engine::Object3d& GetObject() { return object_; }
+	// 描画のためにモデルのTransformを外へ公開せず、必要な操作だけを受け取ります。
+	void PrepareRender(const Object3dRenderContext& context);
+	void UpdateCameraForDraw(Engine::Camera* camera);
 	const Engine::Object3d& GetObject() const { return object_; }
-	const Mirror& GetMirror() const { return mirror_; }
+	const Mirror& GetMirror() const override { return mirror_; }
 	Engine::Camera& GetReflectionCamera() { return reflectionCamera_; }
 	const Engine::Camera& GetReflectionCamera() const { return reflectionCamera_; }
 	// Playerなどが鏡のColliderへ判定を依頼する時に使います。
-	const ObbCollider& GetCollider() const { return collider_; }
+	const ObbCollider& GetCollider() const override { return collider_; }
 	// 床・壁一覧やLaser遮蔽へ渡す、鏡のOBB形状データを返します。
 	const MyMath::OBB& GetObb() const { return collider_.GetShape(); }
 	float GetYaw() const { return yaw_; }
@@ -63,6 +67,9 @@ public:
 	bool HasReflectionCapture() const { return hasReflectionCapture_; }
 
 private:
+	// 既存のギズモは編集後にMirror面とColliderを再同期します。
+	friend class StageEditViewport;
+	Engine::Object3d& EditObject() { return object_; }
 	Engine::Object3d object_;
 	Mirror mirror_;
 	Engine::Camera reflectionCamera_;
