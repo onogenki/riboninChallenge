@@ -40,12 +40,11 @@ Object3dの完全な型を知る場所で生成・破棄します。
 `SceneFactory`
 
 `game/SceneFactory.cpp`は具体的なゲームSceneを生成し、`engine/base/scene/AbstractSceneFactory.h`はengineが必要とする生成窓口だけを定義します。
-`TITLE_ORIGINAL`の`TitleScene`・`TitleObjectManager`・`TitleEditor`は`game/title`にまとめ、各クラスの役割と呼出し順は変えません。
-`"TITLE"`、`"TITLE_ORIGINAL"`、`"DEBUG"`、`"STAGE_SELECT"`、`"STAGE1"`という名前から、対応するSceneを一体生成します。
+`TITLE`の`TitleScene`・`TitleObjectManager`・`TitleEditor`は`game/title`にまとめています。
+`"TITLE"`、`"DEBUG"`、`"STAGE_SELECT"`、`"STAGE1"`という名前から、対応するSceneを一体生成します。
 ゲームのScene追加は`game/GameSceneRegistration.cpp`の`RegisterGameScenes()`へ、名前と生成関数を登録します。
 `game/Game.cpp`の`Game::Initialize()`が共通資源を準備した後に`RegisterGameScenes()`を呼び、`SceneFactory`へ明示的に登録します。Stage追加だけでengine側へStageのヘッダを増やす必要はありません。
-現在の`"TITLE"`は提出用に`Stage(1, true)`を生成し、固定CameraのStage背景へTitle画像とENTER画像を重ねます。
-従来の12枚の画像から始まる`TitleScene`は`"TITLE_ORIGINAL"`で残し、通常起動では使用しません。
+現在の`"TITLE"`は12枚の画像から始まる`TitleScene`を生成し、準備後にノイズ・カメラ後退・停止・下降を順に表示します。
 `"STAGE_SELECT"`は共通の夜空と案内を表示する`StageSelectScene`、`"STAGE1"`はタイトル表示なしの`Stage(1)`を生成します。
 
 `Engine::SceneManager`
@@ -66,7 +65,7 @@ Object3dの完全な型を知る場所で生成・破棄します。
 ### 入力を読む順番
 
 `Framework::Update()`はScene更新より先に`Input::Update()`を呼びます。`Input`は前フレームの状態を保存した後、`UpdateKeyboard()`→`UpdateMouse()`→`UpdateGamepads()`→`UpdateCurrentDevice()`の順に更新します。`TriggerKey()`や`TriggerMouseButton()`は、保存した前フレームと現在値の差から「押した瞬間」を返します。
-現在の`Stage::Update()`のTitle用Enter判定、`StageSelectScene::Update()`のEnter／Backspace判定、`Stage::UpdatePauseState()`のTab／Backspace判定、`Stage::UpdateMirrorGameplay()`のEキー・マウス判定は、同じ`Input`から読みます。ReleaseでマウスのDirectInput取得に失敗した時だけWindows入力へ切り替えます。キーボードの取得失敗はログに残しますが、現在はWindows入力への切替処理を持ちません。
+`TitleScene::UpdateSceneTransition()`のSpace判定、`StageSelectScene::Update()`のSpace／Backspace判定、`Stage::UpdatePauseState()`のTab・W・S・Space判定、`Stage::UpdateMirrorGameplay()`のEキー・マウス判定は、同じ`Input`から読みます。ReleaseでマウスのDirectInput取得に失敗した時だけWindows入力へ切り替えます。キーボードの取得失敗はログに残しますが、現在はWindows入力への切替処理を持ちません。
 
 `Stage1`
 
@@ -79,7 +78,7 @@ Object3dの完全な型を知る場所で生成・破棄します。
 `Stage1`へ追加してよい処理は、「このStageだけの遊び」に関係するものです。
 `Stage.h`は値として持つ部品だけを直接`#include`し、`unique_ptr`で所有するPlayerやMirrorなどは前方宣言します。
 実体を使う`Stage.cpp`だけがそれらのヘッダを読み込むため、ほかのSceneへ不要な依存が広がりません。
-`Stage(1, true)`のTitle中は`game/stage/StageTitleOverlay.cpp`の`StageTitleOverlay`が二枚のSpriteを生成・所有・更新し、Sceneは背景のStageと危険Lightの進行と描画順だけを決めます。Spriteの描画は`SceneRenderPipeline::DrawSprites()`へ渡します。Title専用Cameraを増やさず、同じ`mainCamera`を固定位置へ動かします。Title中はPlayer登場演出・Camera追従・BGMを進めず、セレクト後に生成する本編の`Stage(1)`で開始します。
+Titleは`game/title/TitleScene.cpp`が担当し、Stage Selectの後に`Stage(1)`がPlayer登場演出・Camera追従・BGMを開始します。
 
 Debug画面の素材選択・モデル/Textureプレビューは`engine/debug/preview`、画面操作と時間再生の自動確認は`engine/debug/smoke`に置きます。`DebugScene`がこれらを所有・呼出し、移動したファイル自身の実行順は変えません。
 
@@ -436,7 +435,7 @@ soundEffects_.Clear();
 
 上は配置場所ごとの抜粋です。全行を一つの関数へ入れる例ではありません。
 `BgmPlayer::Play()`は呼んだ時に再生開始します。画面表示まで待つ機能はBgmPlayer自身にはありません。
-本編では`Stage::Draw()`の末尾が`StageBgmPlayback::MarkFrameDrawn()`を呼び、その次の本編Updateで`StageBgmPlayback::Update()`が一度だけPlayを試みます。仮Title中は本編のUpdateへ入らないため、同じStageの描画済み状態でもBGMは始まりません。
+本編では`Stage::Draw()`の末尾が`StageBgmPlayback::MarkFrameDrawn()`を呼び、その次の本編Updateで`StageBgmPlayback::Update()`が一度だけPlayを試みます。Stageの描画と更新を通じて開始条件を判定します。
 `Audio::LoadFile()`は再生せず事前読込だけを行えます。
 読込中にMedia Foundationの形式設定・サンプル変換・バッファ取得が失敗した場合や、デコード結果が空の場合は`false`を返し、共有音源一覧へ登録しません。`SoundEffectPlayer::Register()`と`BgmPlayer::Play()`はこの結果を確認してから次へ進みます。
 
@@ -574,11 +573,17 @@ Camera・Lightは生成時に個別設定せず、毎フレーム`Object3dRender
 
 エンジン層では、`Framework::Run()`が「Initialize → Update/Drawの反復 → Finalize」を固定し、ゲーム側の`Game`がScene登録・起動確認を含む`Initialize`と`Update`、Scene描画を行う`Draw`だけを上書きします。これはTemplate Methodです。`Game::Finalize()`は基底処理を呼ぶだけで独自の仕事がなかったため上書きせず、`Framework::Finalize()`を使います。どちらも基底クラスにvirtualデストラクタがあり、基底ポインタからの破棄に対応します。
 
-Scene単位の状態管理では、`SceneManager`が`unique_ptr<BaseScene>`で現在Sceneを所有し、仮想`Update()`・`Draw()`を呼び出します。次Sceneの予約後はGPU完了を待ち、旧Sceneの`Finalize()`と破棄、新Sceneの`Initialize()`の順で切り替えます。これはSceneを状態クラスとするState Patternです。ゲーム側の`LoadingScene`・`Stage`・`TitleScene`と、エンジン側の`DebugScene`がそれぞれ必要な振る舞いだけを実装します。`Stage`の仮Titleは同じSceneの開始モードであり、Enterのたびに別Sceneクラスへ分ける変更はしていません。
+Scene単位の状態管理では、`SceneManager`が`unique_ptr<BaseScene>`で現在Sceneを所有し、仮想`Update()`・`Draw()`を呼び出します。次Sceneの予約後はGPU完了を待ち、旧Sceneの`Finalize()`と破棄、新Sceneの`Initialize()`の順で切り替えます。これはSceneを状態クラスとするState Patternです。ゲーム側の`LoadingScene`・`Stage`・`TitleScene`と、エンジン側の`DebugScene`がそれぞれ必要な振る舞いだけを実装します。Titleは`TitleScene`、本編は共通の`Stage`が担当します。
 
-生成では、`AbstractSceneFactory::CreateScene()`を`SceneFactory`が上書きし、登録名に対応するSceneを作ります。`SceneFactory::RegisterScene()`は空の名前・生成関数を拒否し、切替時に呼べない関数が残らないようにします。既存APIを保つためFactoryの生成時に従来のTitleOriginalとDebugを登録し、`Game::Initialize()`が`RegisterGameScenes()`を呼んでLoading・Title・Stageなどを追加してから`SceneManager`へFactoryを渡します。これによりStageの型をエンジン側Factoryへ増やさず、静的初期化の実行順にも依存しません。これはFactory Methodと登録関数の組合せです。一体のモデルには別の`Object3dFactory`を使い、読込・GPU準備が終わったObjectだけをSceneへ渡します。後者は単純Factoryであり、前者と同じ名前のパターンとして混同しません。
+生成では、`AbstractSceneFactory::CreateScene()`を`SceneFactory`が上書きし、登録名に対応するSceneを作ります。`SceneFactory::RegisterScene()`は空の名前・生成関数を拒否し、切替時に呼べない関数が残らないようにします。Factoryの生成時にTitleとDebugを登録し、`Game::Initialize()`が`RegisterGameScenes()`を呼んでLoading・Title・Stageなどを追加してから`SceneManager`へFactoryを渡します。これによりStageの型をエンジン側Factoryへ増やさず、静的初期化の実行順にも依存しません。これはFactory Methodと登録関数の組合せです。一体のモデルには別の`Object3dFactory`を使い、読込・GPU準備が終わったObjectだけをSceneへ渡します。後者は単純Factoryであり、前者と同じ名前のパターンとして混同しません。
 
-`Collider`の派生型は球と箱に共通する有効・Trigger状態を再利用しますが、基底ポインタ経由の仮想`Check()`はありません。したがって「ポリモーフィズムを使った箇所」とは数えません。球対箱の判定は現在の型別オーバーロードが責任を明示しており、実在しない共通動作を基底へ追加しません。また`TitleScene`の準備・演出の列挙型と`StageStart`の落下→Camera引継ぎは、現状では固定された短い進行です。Scene単位のState Patternとは区別し、Stateクラスを増やす場合は状態ごとの異なる処理と遷移が増えた時に判断します。
+`Collider`の派生型は球と箱に共通する有効・Trigger状態を再利用しますが、基底ポインタ経由の仮想`Check()`はありません。したがって「ポリモーフィズムを使った箇所」とは数えません。球対箱の判定は現在の型別オーバーロードが責任を明示しており、実在しない共通動作を基底へ追加しません。
+
+アプリ層の`TitleScene`は`PresentationState`の仮想`Update()`を現在の状態へ委譲します。`FramesState`、`NoiseState`、`PullBackState`、`MonitorHoldState`、`MoveDownState`、`ReadyState`、`FailedState`が演出と遷移を分担し、状態オブジェクトは関数内の固定インスタンスとして用意し、Sceneは現在の状態を参照します。カメラ演出のスキップも同じ`ReadyState`へ移ります。
+
+`Stage`の`StagePauseMode`は`StagePlayingMode`・`StagePausedMode`・`StageLeavingMode`に入力を委譲し、各状態が更新停止と次の状態を決めます。Scene切替予約に失敗したときはポーズを維持します。
+
+`Player`は`MovementState`を通じて入力の移動・ジャンプ更新を行い、`GroundMovementState`・`AirMovementState`・`GroundGuardState`・`AirGuardState`が移動速度、方向転換、ジャンプ可否と倍率を上書きします。接地と鏡構えの組み合わせに応じて状態を選び、重力とColliderの解決は共通処理として後から行います。`isGrounded_`などは衝突結果や入力の事実であり、状態とは別に保持します。
 
 ゴールの位置は、`StageMapRuntime::FindTransformByTag()`が所有中のモデルから読み取り専用で借り、`StageGoal::SetGoalTransform()`へ渡します。配置物を削除・再構築する間はこのポインタを保持しません。`StageCollisionWorld`はColliderを同期してから配置物の一覧を読み、`StageEditViewport`は一覧自体を変更せず、ギズモで操作するモデルをViewportへ渡します。Edit Viewの既存の編集経路があるため、`StageMapRuntime::GetObjects()`の変更可能な公開APIは残っており、完全に読み取り専用になったわけではありません。
 
@@ -925,7 +930,7 @@ Stage1本編はPlayer・Mirror・Door・Cameraを更新し、Smoke Testの記録
 
 ## Title UI
 
-以下は通常起動の`TITLE`ではなく、`TITLE_ORIGINAL`で使う従来の`TitleScene`の説明です。
+以下は通常起動の`TITLE`で使う`TitleScene`の説明です。
 
 `TitleEditor`
 

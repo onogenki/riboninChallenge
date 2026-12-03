@@ -30,8 +30,10 @@ public:
 	// Worldと選択中Entityへの参照を、InspectorやCollider表示へ渡します。
 	Ecs::World& GetWorld() { return world_; }
 	const Ecs::World& GetWorld() const { return world_; }
-	Ecs::Entity& GetSelectedEntity() { return selectedEntity_; }
-	const Ecs::Entity& GetSelectedEntity() const { return selectedEntity_; }
+	// 選択IDは値で返し、外部から内部変数を直接書き換えないようにします。
+	Ecs::Entity GetSelectedEntity() const { return selectedEntity_; }
+	// Inspectorの選択変更を明示的に反映します。
+	void SetSelectedEntity(Ecs::Entity entity) { selectedEntity_ = entity; }
 	// Scene終了時に登録済みEntityと選択状態をまとめて消去します。
 	void Clear();
 

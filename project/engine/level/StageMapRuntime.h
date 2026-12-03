@@ -3,6 +3,7 @@
 #include "Collider.h"
 #include "LevelLoader.h"
 #include "Object3d.h"
+#include <array>
 #include <functional>
 #include <memory>
 #include <string>
@@ -26,6 +27,13 @@ public:
 		std::string tag;
 		// 画面に描画する3Dモデルです。
 		std::unique_ptr<Engine::Object3d> visual;
+		// 中間地点に指定された状態別モデル。空の状態は通常モデルを使います。
+		std::array<std::unique_ptr<Engine::Object3d>, 3> checkpointVisuals{};
+		int checkpointVisualState = 0;
+		Engine::Object3d* GetDisplayVisual() const {
+			const auto& selected = checkpointVisuals[static_cast<size_t>(checkpointVisualState)];
+			return selected ? selected.get() : visual.get();
+		}
 		// モデルのTransformを反映して、実際に衝突判定へ使うOBB Colliderです。
 		ObbCollider collider{};
 		// trueならBOX Colliderが設定されています。
@@ -88,14 +96,17 @@ public:
 	// 指定タグのモデルのTransformだけを借ります。見つからない時はnullptrです。
 	// 配置物の削除・再構築やClearを挟んでポインタを保持しないでください。
 	const Transform* FindTransformByTag(const std::string& tag) const;
+	// 中間地点の状態を名前で指定し、配置・Colliderを変えず見た目だけ切り替えます。
+	void SetCheckpointProgress(const std::vector<std::string>& names, int activeIndex);
 	// Stage終了時に、実行中のモデルをすべて解放します。
 	void Clear();
 
-	// Sceneが描画・当たり判定・Editor表示に使う実行中オブジェクト一覧です。
-	std::vector<RuntimeObject>& GetObjects() { return objects_; }
+	// SceneやEditorには一覧の読み取りだけを許し、追加・削除はRebuildとClearに集約します。
 	const std::vector<RuntimeObject>& GetObjects() const { return objects_; }
 
 private:
+	// 異常系の自動試験だけが、通常は生成できない中間状態を用意します。
+	friend class StageMapRuntimeSmokeAccess;
 	// JSON/CSVから生成した通常3Dモデルの一覧です。
 	std::vector<RuntimeObject> objects_;
 };

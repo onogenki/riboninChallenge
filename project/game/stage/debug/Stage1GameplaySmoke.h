@@ -13,6 +13,7 @@ namespace Engine { class Camera; }
 class Player;
 class StageHazardLights;
 class StageLightPuzzle;
+class StagePauseOverlay;
 
 // Stage1の鏡・Laser・Cameraを、環境変数指定時だけ自動確認するDebug用部品です。
 class Stage1GameplaySmoke
@@ -33,6 +34,11 @@ public:
 		std::function<std::vector<LaserSegment>(const std::vector<LaserSegment>&)> reflectHazardSegments;
 		const StageHazardLights* hazardLights = nullptr;
 		const StageLightPuzzle* lightPuzzle = nullptr;
+		StagePauseOverlay* pauseOverlay = nullptr;
+		// 実Sceneを切り替えず、Pause状態の遷移と更新順を確認します。
+		std::function<bool()> verifyPauseTransitions;
+		// 実際のStage床と壁を使った携帯鏡の救済操作です。
+		std::function<bool()> verifyMirrorRecovery;
 	};
 
 	// 毎フレーム変わる本編の値だけを、自動確認へ渡します。
@@ -90,12 +96,19 @@ private:
 	bool gameplaySmokeEnabled_ = false;
 	// 球Collider同士を一行で判定する共通APIの結果を記録します。
 	bool gameplaySmokeSphereColliderApi_ = false;
+	// 通常・鏡構えの移動とジャンプ、および空中での再ジャンプを確認します。
+	bool gameplaySmokePlayerMovementStates_ = false;
 	// StageのOBB一覧が無効・Trigger Colliderを壁として収集しないか記録します。
 	bool gameplaySmokeStageMapColliderFlags_ = false;
 	// タグ検索がモデルのTransformだけを返し、存在しない場合を区別できるか記録します。
 	bool gameplaySmokeStageMapTransformLookup_ = false;
 	// 独立Playerで、接触回数・一秒の上昇・復帰後の状態がそろうか記録します。
 	bool gameplaySmokeLightDeathState_ = false;
+	bool gameplaySmokeHpAndHint_ = false;
+	// クリア記録の保存・再読込・破損保護を検証します。
+	bool gameplaySmokeStageProgress_ = false;
+	bool gameplaySmokePauseTransitions_ = false;
+	bool gameplaySmokeMirrorRecovery_ = false;
 	// 横Lightの往復と下Lightの点灯・予告が所定の時刻に切り替わるか記録します。
 	bool gameplaySmokeHazardTiming_ = false;
 	// 各Lightが両SwitchとPlayerへ届き、予告だけではSwitchを動かさないか記録します。
@@ -133,7 +146,7 @@ private:
 	// 携帯MirrorをEキー操作で置けたかを記録します。
 	bool gameplaySmokeDroppedMirror_ = false;
 	// 横持ちからEで置いても縦向きになり、同じ場所から拾えるか記録します。
-	bool gameplaySmokeDroppedHorizontalMirrorUpright_ = false;
+	bool gameplaySmokeDroppedHorizontalMirrorPreserved_ = false;
 	// 死亡復帰で携帯鏡の所持状態・反射面・ColliderがJSON開始位置へ戻るか記録します。
 	bool gameplaySmokeMirrorRespawn_ = false;
 	// 床へ置いた携帯Mirrorが、Stage1のPlayer用障害物一覧に含まれたかを記録します。

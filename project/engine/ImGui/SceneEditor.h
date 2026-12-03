@@ -25,6 +25,8 @@ public:
 	struct ViewportObject {
 		std::string label;
 		Engine::Object3d* object = nullptr;
+		// 所有者が変更を反映する物はモデルを直接変更せず、移動だけ通知します。
+		bool ownerHandlesMove = false;
 	};
 
 	struct ViewportState {
@@ -72,6 +74,9 @@ public:
 		bool hasAnimation = false;
 		bool canLoad = false;
 		bool isTexture = false;
+		// 棚の画像は準備が終わるまで使用せず、失敗時も空のSRVを参照しません。
+		bool textureReady = false;
+		bool textureFailed = false;
 		unsigned int textureSrvIndex = 0;
 		Vector2 textureSize{};
 		std::vector<std::pair<Vector3, Vector3>> thumbnailLines;
@@ -80,7 +85,11 @@ public:
 		float thumbnailRadius = 1.0f;
 	};
 
+	enum class ShelfFilter { All, Models, Textures };
+
 	struct ShelfState {
+		// 表示対象は棚ごとに持ち、StageとDebugが互いの選択を変えないようにします。
+		ShelfFilter filter = ShelfFilter::All;
 		// スキャン結果と、UI上で現在選択されている項目を保持する。
 		std::vector<ShelfEntry> entries;
 		std::string selectedEntry;
@@ -132,6 +141,8 @@ public:
 
 	// resources配下を調べ、棚へ表示するモデル・テクスチャを更新する。
 	static void ScanResourceShelf(ShelfState& state);
+	// 選択した画像を優先し、棚のプレビューを一件ずつ準備する。
+	static void PrepareOneShelfTexture(ShelfState& state);
 	// モデル棚を描画し、追加・プレビュー操作をコールバックへ渡す。
 	static void DrawModelShelf(ShelfState& state, const ShelfCallbacks& callbacks);
 	// Game View上へのドラッグ&ドロップを処理する。

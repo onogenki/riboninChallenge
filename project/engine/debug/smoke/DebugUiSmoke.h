@@ -37,6 +37,17 @@ public:
 		bool isAnimationSceneTest = false;
 		// Scene内のAnimationを保ったまま、モデルと画像の再読込も確認します。
 		bool isHotReloadTest = false;
+		// 分割Reloadの進捗・順番・参照保持を複数フレームで検証します。
+		bool isQueuedReloadTest = false;
+		bool queuedReloadStarted = false;
+		bool queuedReloadCompleted = false;
+		const void* queuedModelAddress = nullptr;
+		float queuedEnvironmentCoefficient = 0.0f;
+		std::string queuedHandTexture;
+		size_t queuedPreviousModels = 0;
+		size_t queuedPreviousTextures = 0;
+		unsigned long long queuedLastTick = 0;
+		unsigned long long queuedMaxFrameMs = 0;
 		// 通常Sceneへの自動追加で作られたAnimationモデルの配列番号です。
 		size_t animationObjectIndex = 0;
 		// 自動確認結果を書き出すログのパスです。

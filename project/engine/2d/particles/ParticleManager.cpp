@@ -730,7 +730,7 @@ void ParticleManager::WriteParticleGpuData(const Particle& particle, ParticleGro
 }
 
 // Camera確認後に風・粒子の動き・見た目・描画用データを元の順番で更新します。
-void ParticleManager::Update() {
+void ParticleManager::Update(const char* groupPrefix) {
     if (!cameraManager_)return;
     Engine::Camera* activeCamera = cameraManager_->GetActiveCamera();
     if (!activeCamera)return;
@@ -745,6 +745,7 @@ void ParticleManager::Update() {
     Matrix4x4 billboardMatrix = Inverse(view);
 
     for (auto& pair : particleGroups_) {
+        if (groupPrefix && pair.first.rfind(groupPrefix, 0) != 0) continue;
         ParticleGroup& group = pair.second;
         group.instanceCount = 0;
 
@@ -764,7 +765,7 @@ void ParticleManager::Update() {
 }
 
 // Updateが書き込んだ粒子だけを、各グループの頂点形状とTextureで描画します。
-void ParticleManager::Draw() {
+void ParticleManager::Draw(const char* groupPrefix) {
 
     ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
 
@@ -777,6 +778,7 @@ void ParticleManager::Draw() {
     commandList->SetGraphicsRootConstantBufferView(0, materialResource_->GetGPUVirtualAddress());
 
     for (auto& pair : particleGroups_) {
+        if (groupPrefix && pair.first.rfind(groupPrefix, 0) != 0) continue;
         ParticleGroup& group = pair.second;
 
         if (group.instanceCount == 0) continue;

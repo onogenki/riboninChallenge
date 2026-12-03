@@ -2,6 +2,7 @@
 
 #include "Laser.h"
 #include "MyMath.h"
+#include "StageGimmick.h"
 #include <functional>
 #include <memory>
 #include <vector>
@@ -12,15 +13,29 @@ class LaserRenderer;
 
 // Stage1内を時間で動く4種類の危険Lightを担当するゲームギミックです。
 // 鏡による反射はStage1が持つルールなので、ここはコールバックで反射後の線分を受け取ります。
-class StageHazardLights
+class StageHazardLights : public StageGimmick
 {
 public:
 	using ReflectSegments = std::function<std::vector<LaserSegment>(const std::vector<LaserSegment>&)>;
+	// 同じ動きを使うLightの位置を種類別に持ち、描画可能な本数を上限にします。
+	static constexpr size_t kMaximumMovingLightsPerType = 4;
+	struct MovingLightPositions
+	{
+		std::vector<Vector3> ceilingSweep;
+		std::vector<Vector3> horizontalMove;
+		std::vector<Vector3> bottomPulse;
+		std::vector<Vector3> orbit;
+	};
+	// 上限を超える設定は採用せず、見えない光だけが残らないようにします。
+	bool SetMovingLightPositions(MovingLightPositions positions);
 
 	// forward宣言したLaserRendererを安全に生成するため、実装はcppに置きます。
 	StageHazardLights();
 	// forward宣言したLaserRendererを安全に破棄するため、実装はcppに置きます。
-	~StageHazardLights();
+	~StageHazardLights() override;
+	// 共通更新から既存のライト・反射判定へ渡し、結果を後続ギミックに残します。
+	void UpdateGimmick(const StageGimmickContext& context) override;
+	void ResetForStage() override { Reset(); }
 
 	// 危険Lightの描画用Rendererを全て準備し、一つでも描けない時は失敗を返します。
 	bool Initialize(Engine::DirectXCommon* directXCommon);
@@ -37,6 +52,8 @@ public:
 		float deltaTime,
 		const MyMath::Sphere* playerSphere,
 		const ReflectSegments& reflectSegments);
+	// 固定鏡がないStageでも、JSONの固定Lightだけを反射・接触判定へ渡します。
+	void UpdateStaticOnly(const MyMath::Sphere* playerSphere, const ReflectSegments& reflectSegments);
 	// 更新済みの全危険Lightを、通常CameraまたはMirror反射Cameraへ描画します。
 	void Draw(const Engine::Camera& camera) const;
 	// 各種類のLightを描画・SpotLight化する時に使う反射後の線分です。
@@ -69,11 +86,12 @@ private:
 	bool isPlayerHit_ = false;
 
 	// 危険Lightの初期位置と移動範囲です。Updateがここを基準に軌道を計算します。
-	Vector3 ceilingSweepStart_{ 18.0f, 4.25f, 26.0f };
-	float ceilingSweepDistance_ = 5.0f;
-	Vector3 horizontalMoveNearStart_{ 32.0f, 1.00f, 30.0f };
-	Vector3 horizontalMoveFarStart_{ 32.0f, 1.00f, 55.0f };
-	Vector3 bottomPulsePosition_{ 28.0f, -1.98f, 45.0f };
+	MovingLightPositions movingLightPositions_{
+		{ { 18.0f, 4.25f, 26.0f } },
+		{ { 32.0f, 1.00f, 30.0f } },
+		{ { 28.0f, -1.98f, 45.0f } },
+		{ { 24.0f, 0.0f, 62.0f } },
+	};
 	Vector3 orbitCenter_{ 24.0f, 0.0f, 62.0f };
 	// 危険Lightの見た目は、このギミックが所有する専用Rendererへまとめます。
 	std::unique_ptr<LaserRenderer> ceilingSweepRenderer_;

@@ -138,6 +138,24 @@ bool StageMapRuntime::Rebuild(
 		if (!runtimeObject.visual) {
 			return false;
 		}
+		// 指定した画像はこの配置物だけへ適用し、失敗時は仮生成全体を採用しません。
+		if (!objectData->textureOverride.empty() &&
+			!runtimeObject.visual->SetTextureOverride(objectData->textureOverride)) {
+			return false;
+		}
+		// 状態別モデルは先に生成し、欠けていれば新しい配置全体を採用しません。
+		if (objectData->objectType == "CHECKPOINT") {
+			for (size_t state = 0; state < objectData->checkpointModels.size(); ++state) {
+				const auto& modelName = objectData->checkpointModels[state];
+				if (modelName.empty() || modelName == objectData->fileName) { continue; }
+				auto variant = createObject(modelName);
+				if (!variant) { return false; }
+				variant->SetTranslate(objectData->translation);
+				variant->SetRotate(objectData->rotation);
+				variant->SetScale(objectData->scaling);
+				runtimeObject.checkpointVisuals[state] = std::move(variant);
+			}
+		}
 		runtimeObject.visual->SetTranslate(objectData->translation);
 		runtimeObject.visual->SetRotate(objectData->rotation);
 		runtimeObject.visual->SetScale(objectData->scaling);
@@ -174,6 +192,14 @@ void StageMapRuntime::ApplyEdits(
 		runtimeObject.visual->SetTranslate(objectData.translation);
 		runtimeObject.visual->SetRotate(objectData.rotation);
 		runtimeObject.visual->SetScale(objectData.scaling);
+		// どの状態へ切り替えても、Editorで指定した位置と大きさを共有します。
+		for (const auto& variant : runtimeObject.checkpointVisuals) {
+			if (variant) {
+				variant->SetTranslate(objectData.translation);
+				variant->SetRotate(objectData.rotation);
+				variant->SetScale(objectData.scaling);
+			}
+		}
 		runtimeObject.pathBasePosition = objectData.translation;
 		runtimeObject.controlPoints = objectData.controlPoints;
 		runtimeObject.pathSpeed = objectData.pathSpeed;
@@ -205,11 +231,13 @@ void StageMapRuntime::UpdatePaths(float deltaTime)
 			runtimeObject.controlPoints,
 			runtimeObject.pathProgress,
 			runtimeObject.pathLoop);
-		runtimeObject.visual->SetTranslate({
+		const Vector3 position{
 			runtimeObject.pathBasePosition.x + pathOffset.x,
 			runtimeObject.pathBasePosition.y + pathOffset.y,
 			runtimeObject.pathBasePosition.z + pathOffset.z,
-		});
+		};
+		runtimeObject.visual->SetTranslate(position);
+		for (const auto& variant : runtimeObject.checkpointVisuals) { if (variant) { variant->SetTranslate(position); } }
 	}
 	SyncColliders();
 }
@@ -218,8 +246,8 @@ void StageMapRuntime::UpdatePaths(float deltaTime)
 void StageMapRuntime::UpdateRenderObjects(const Object3dRenderContext& renderContext)
 {
 	for (RuntimeObject& runtimeObject : objects_) {
-		if (runtimeObject.visual) {
-			renderContext.UpdateObject(*runtimeObject.visual);
+		if (auto* visual = runtimeObject.GetDisplayVisual()) {
+			renderContext.UpdateObject(*visual);
 		}
 	}
 }
@@ -228,8 +256,8 @@ void StageMapRuntime::UpdateRenderObjects(const Object3dRenderContext& renderCon
 void StageMapRuntime::UpdateCameraForDraw(Engine::Camera* camera)
 {
 	for (RuntimeObject& runtimeObject : objects_) {
-		if (runtimeObject.visual) {
-			runtimeObject.visual->UpdateCameraForDraw(camera);
+		if (auto* visual = runtimeObject.GetDisplayVisual()) {
+			visual->UpdateCameraForDraw(camera);
 		}
 	}
 }
@@ -238,8 +266,20 @@ void StageMapRuntime::UpdateCameraForDraw(Engine::Camera* camera)
 void StageMapRuntime::Draw() const
 {
 	for (const RuntimeObject& runtimeObject : objects_) {
-		if (runtimeObject.visual) {
-			runtimeObject.visual->Draw();
+		if (auto* visual = runtimeObject.GetDisplayVisual()) {
+			visual->Draw();
+		}
+	}
+}
+
+// 状態は中間地点ごとに選び、Colliderと保存済みの配置には触れません。
+void StageMapRuntime::SetCheckpointProgress(const std::vector<std::string>& names, int activeIndex)
+{
+	for (size_t index = 0; index < names.size(); ++index) {
+		const int state = activeIndex < 0 || static_cast<int>(index) > activeIndex ? 0 :
+			(static_cast<int>(index) == activeIndex ? 1 : 2);
+		for (auto& object : objects_) {
+			if (object.sourceName == names[index]) { object.checkpointVisualState = state; break; }
 		}
 	}
 }

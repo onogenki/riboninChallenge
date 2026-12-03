@@ -63,6 +63,8 @@ public:
 
 	// Meshが参照する材質画像のパスを、モデル読込後も保持します。
 	struct MaterialData {
+		// 元モデルの材質名で、特定の面だけ画像を変更できるようにします。
+		std::string name;
 		std::string textureFilePath;
 	};
 
@@ -229,7 +231,8 @@ public:
 
 	// @brief Object3dが通常Pipelineを設定した後、骨なし頂点と材質を描きます。
 	// @param textureSrvIndexOverride UINT32_MAXなら材質ごとの画像、そうでなければ個体指定のSRVです。
-	void Draw(uint32_t textureSrvIndexOverride = UINT32_MAX);
+	// 材質名を指定した時は、その材質のMeshだけ画像を上書きします。
+	void Draw(uint32_t textureSrvIndexOverride = UINT32_MAX, const std::string* overrideMaterialName = nullptr);
 	// 鏡など専用Shader側で材質を設定する時に、頂点とIndexだけを描きます。
 	void DrawGeometry();
 

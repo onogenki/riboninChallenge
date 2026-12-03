@@ -52,6 +52,29 @@ void DebugTimePlaybackSmoke::Start(
 	}
 	state.timePlaybackSmokeModelFile_ = modelFile;
 
+	// 上限超過後も、周囲と異なる急な移動点と履歴の両端が残ることを確認します。
+	TransformPlaybackController longRecording;
+	Transform previous{ { 1.0f, 1.0f, 1.0f }, {}, {} };
+	for (int index = 1; index <= 2050; ++index) {
+		Transform next = previous;
+		next.translate.x = static_cast<float>(index);
+		next.translate.y = index == 1000 ? 100.0f : 0.0f;
+		longRecording.RecordEdit(previous, next, 1.0f);
+		previous = next;
+	}
+	Transform sample = previous;
+	longRecording.SetReturning(true);
+	longRecording.Update(sample, 1050.0f);
+	if (!IsNearlyEqual(sample.translate, Vector3{ 1000.0f, 100.0f, 0.0f })) {
+		Finish(state, false, "Long transform recording did not preserve the sharp movement.");
+		return;
+	}
+	longRecording.Update(sample, 1000.0f);
+	if (!IsNearlyEqual(sample.translate, Vector3{})) {
+		Finish(state, false, "Long transform recording did not preserve its starting point.");
+		return;
+	}
+
 	// Object3dとフレーム更新を使う前に、共通Controllerの基本動作を一定条件で確認します。
 	Transform localOrigin{ { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
 	Transform localMiddle{ { 1.2f, 1.1f, 1.4f }, { 0.1f, 0.2f, -0.1f }, { 1.0f, 2.0f, 0.0f } };

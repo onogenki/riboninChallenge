@@ -2,6 +2,9 @@
 
 #include "Collision.h"
 
+class SphereCollider;
+class ObbCollider;
+
 // 3Dゲーム物体が持つ当たり判定の共通土台です。
 // PlayerやEnemyはColliderそのものではなく、Colliderを所有するゲーム物体です。
 class Collider
@@ -14,6 +17,11 @@ public:
 	};
 
 	virtual ~Collider() = default;
+	// 基底型から判定し、呼び出し元のColliderを押し出す向きの法線を返します。
+	virtual Collision::CollisionInfo Check(const Collider& other) const = 0;
+	// 相手の形状に応じて判定を委譲し、第一引数側を押し出す向きを維持します。
+	virtual Collision::CollisionInfo CheckAgainst(const SphereCollider& first) const = 0;
+	virtual Collision::CollisionInfo CheckAgainst(const ObbCollider& first) const = 0;
 
 	ShapeType GetShapeType() const { return shapeType_; }
 	bool IsEnabled() const { return isEnabled_; }
@@ -41,6 +49,9 @@ class SphereCollider final : public Collider
 public:
 	SphereCollider();
 	SphereCollider(const Vector3& center, float radius);
+	Collision::CollisionInfo Check(const Collider& other) const override;
+	Collision::CollisionInfo CheckAgainst(const SphereCollider& first) const override;
+	Collision::CollisionInfo CheckAgainst(const ObbCollider& first) const override;
 
 	// 中心と半径を同時に設定し、生成直後の球Colliderを一行で準備します。
 	void SetShape(const Vector3& center, float radius) { sphere_ = { center, radius }; }
@@ -71,6 +82,9 @@ class ObbCollider final : public Collider
 {
 public:
 	ObbCollider();
+	Collision::CollisionInfo Check(const Collider& other) const override;
+	Collision::CollisionInfo CheckAgainst(const SphereCollider& first) const override;
+	Collision::CollisionInfo CheckAgainst(const ObbCollider& first) const override;
 
 	// モデル原点から見たColliderの中心と半分の大きさを設定します。
 	void SetLocalShape(const Vector3& localCenter, const Vector3& localHalfSize);

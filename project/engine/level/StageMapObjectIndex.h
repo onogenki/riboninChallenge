@@ -19,12 +19,27 @@ public:
 	const LevelLoader::ObjectData* GetFloor() const { return floor_; }
 	// Stage開始時のPlayer位置を返します。見つからない場合はnullptrです。
 	const LevelLoader::ObjectData* GetPlayerStart() const { return playerStart_; }
+	// 中間地点と鏡の配置を、StageごとのJSONから借ります。
+	const LevelLoader::ObjectData* GetCheckpoint() const { return checkpoint_; }
+	// 中間地点をJSON順に返し、後ろの地点ほど先の進行として扱います。
+	const std::vector<const LevelLoader::ObjectData*>& GetCheckpoints() const { return checkpoints_; }
+	const LevelLoader::ObjectData* GetCheckpointMirror() const { return checkpointMirror_; }
+	// 個々の携帯鏡に対応する中間地点をJSON順で返します。
+	const std::vector<const LevelLoader::ObjectData*>& GetCheckpointMirrors() const { return checkpointMirrors_; }
+	// 鏡名とevent_idを照合し、鏡ごとの中間地点の添字を返します。
+	bool GetCheckpointMirrorIndices(std::vector<size_t>& indices) const;
 	// Playerが持てるMirrorの初期配置を返します。見つからない場合はnullptrです。
 	const LevelLoader::ObjectData* GetCarryableMirror() const { return carryableMirror_; }
+	// 全ての持てる鏡をJSON順で返し、一枚ずつ別の状態として扱います。
+	const std::vector<const LevelLoader::ObjectData*>& GetCarryableMirrors() const { return carryableMirrors_; }
 	// 光の仕掛けに使う配置をJSONから参照します。
 	const LevelLoader::ObjectData* GetChargeSwitch() const { return chargeSwitch_; }
 	const LevelLoader::ObjectData* GetMirrorFloor() const { return mirrorFloor_; }
 	const LevelLoader::ObjectData* GetOrbitLight() const { return orbitLight_; }
+	// 明示設定では種類別の全配置を読み、旧JSONには従来の既定配置を使います。
+	bool HasMovingLightSetup() const { return movingLightSetup_ != nullptr; }
+	const LevelLoader::ObjectData* GetMovingLightSetup() const { return movingLightSetup_; }
+	const std::vector<const LevelLoader::ObjectData*>& GetMovingLights() const { return movingLights_; }
 	const std::vector<const LevelLoader::ObjectData*>& GetStaticLights() const { return staticLights_; }
 	// 固定Mirrorとして生成する配置物一覧です。
 	const std::vector<const LevelLoader::ObjectData*>& GetFixedMirrors() const { return fixedMirrors_; }
@@ -45,10 +60,17 @@ private:
 
 	const LevelLoader::ObjectData* floor_ = nullptr;
 	const LevelLoader::ObjectData* playerStart_ = nullptr;
+	const LevelLoader::ObjectData* checkpoint_ = nullptr;
+	std::vector<const LevelLoader::ObjectData*> checkpoints_;
+	const LevelLoader::ObjectData* checkpointMirror_ = nullptr;
+	std::vector<const LevelLoader::ObjectData*> checkpointMirrors_;
 	const LevelLoader::ObjectData* carryableMirror_ = nullptr;
+	std::vector<const LevelLoader::ObjectData*> carryableMirrors_;
 	const LevelLoader::ObjectData* chargeSwitch_ = nullptr;
 	const LevelLoader::ObjectData* mirrorFloor_ = nullptr;
 	const LevelLoader::ObjectData* orbitLight_ = nullptr;
+	const LevelLoader::ObjectData* movingLightSetup_ = nullptr;
+	std::vector<const LevelLoader::ObjectData*> movingLights_;
 	std::vector<const LevelLoader::ObjectData*> staticLights_;
 	std::vector<const LevelLoader::ObjectData*> fixedMirrors_;
 	std::vector<const LevelLoader::ObjectData*> runtimeObjects_;

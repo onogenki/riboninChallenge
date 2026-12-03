@@ -211,7 +211,7 @@ void Object3d::Draw()
 			7,
 			Engine::TextureManager::GetInstance()->GetSrvHandleGPU(environmentTexturePath));
 	}
-	model_->Draw(textureSrvIndexOverride_);
+	model_->Draw(textureSrvIndexOverride_, textureOverrideMaterialName_.empty() ? nullptr : &textureOverrideMaterialName_);
 }
 
 // 通常の深度値より奥にある面だけを描き、壁に隠れたObjectの形だけを見せます。
@@ -234,7 +234,7 @@ void Object3d::DrawOccludedSilhouette(const Vector4& color)
 		model_->DrawSkinned(skinCluster_, textureSrvIndexOverride_);
 		return;
 	}
-	model_->Draw(textureSrvIndexOverride_);
+	model_->Draw(textureSrvIndexOverride_, textureOverrideMaterialName_.empty() ? nullptr : &textureOverrideMaterialName_);
 }
 // 反射Textureを鏡面用Pipelineで描画し、行列と反射情報を固定できなければ描画しません。
 void Object3d::DrawMirror(
@@ -286,6 +286,30 @@ bool Object3d::SetTextureOverride(const std::string& texturePath)
 		return false;
 	}
 	textureSrvIndexOverride_ = textureManager->GetSrvIndex(texturePath);
+	textureOverrideMaterialName_.clear();
+	return true;
+}
+
+// 指定材質の存在と画像読込を確認し、共有モデルや他の材質を変更しません。
+bool Object3d::SetTextureOverrideForMaterial(const std::string& materialName, const std::string& texturePath)
+{
+	if (!model_ || isSkeletal_ || materialName.empty()) {
+		return false;
+	}
+	const auto& materials = model_->GetModelData().materials;
+	const auto found = std::find_if(materials.begin(), materials.end(),
+		[&materialName](const Engine::Model::MaterialData& material) { return material.name == materialName; });
+	if (found == materials.end()) {
+		Logger::Log("Object3d: material not found for texture override: " + materialName);
+		return false;
+	}
+	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
+	if (!textureManager->LoadTexture(texturePath)) {
+		Logger::Log("Object3d: material texture override load failed: " + texturePath);
+		return false;
+	}
+	textureSrvIndexOverride_ = textureManager->GetSrvIndex(texturePath);
+	textureOverrideMaterialName_ = materialName;
 	return true;
 }
 

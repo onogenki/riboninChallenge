@@ -20,12 +20,8 @@ void SceneEditor::DrawInspector(const InspectorOptions& options)
 		return;
 	}
 
-	const unsigned int inspectorDockId = ImGuiManager::GetInstance()->GetInspectorDockId();
-	if (inspectorDockId != 0) {
-		ImGui::SetNextWindowDockID(inspectorDockId, options.forceDock ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
-	}
-
-	ImGui::Begin("Inspector");
+	// 共通の表示設定を使い、Windowsメニューで閉じたInspectorを勝手に再表示しません。
+	if (!ImGuiManager::GetInstance()->BeginInspectorWindow(options.forceDock)) { return; }
 	if (options.description && options.description[0] != '\0') {
 		ImGui::TextWrapped("%s", options.description);
 		ImGui::Separator();

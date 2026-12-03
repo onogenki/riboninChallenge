@@ -6,6 +6,7 @@
 #include <string>
 #include <memory>
 #include <filesystem>
+#include <vector>
 
 namespace Engine
 {
@@ -32,6 +33,12 @@ public:
 	void UpdateHotReload();
 	// 保存時刻に関係なく、現在読み込み済みの全モデルを再読込します。
 	void ReloadAllLoadedModels();
+	// 現在の登録名を予約し、UpdateHotReloadで1フレームに1モデルずつ処理します。
+	bool RequestReloadAllLoadedModels();
+	bool IsReloadQueued() const { return reloadIndex_ < reloadQueue_.size(); }
+	size_t GetReloadCompletedCount() const { return reloadIndex_; }
+	size_t GetReloadTotalCount() const { return reloadQueue_.size(); }
+	size_t GetReloadFailureCount() const { return reloadFailureCount_; }
 
 	// @brief 登録済みModelを貸します。取得だけでは空の登録を作りません。
 	// @param fileName LoadModelで使用したモデルファイル名です。
@@ -51,6 +58,10 @@ private:
 
 	//モデルデータ
 	std::map<std::string, std::unique_ptr<Model>> models_;
+	// 名前で予約し、Reload中にモデルが追加されてもIteratorを無効化しません。
+	std::vector<std::string> reloadQueue_;
+	size_t reloadIndex_ = 0;
+	size_t reloadFailureCount_ = 0;
 	// モデルごとの前回読込時刻です。存在しない時は監視対象にしません。
 	std::map<std::string, std::filesystem::file_time_type> modelWriteTimes_;
 };

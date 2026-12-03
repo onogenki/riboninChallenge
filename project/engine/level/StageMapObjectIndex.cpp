@@ -55,15 +55,45 @@ std::size_t StageMapObjectIndex::GetPuzzleMirrorIndex() const
 	return 0;
 }
 
+// 鏡ごとに指定された復帰位置を名前で照合し、欠落や重複を採用しません。
+bool StageMapObjectIndex::GetCheckpointMirrorIndices(std::vector<size_t>& indices) const
+{
+	indices.clear();
+	if (!checkpoint_ || carryableMirrors_.empty()) { return true; }
+	if (checkpointMirrors_.size() != carryableMirrors_.size()) { return false; }
+	for (const auto* mirror : carryableMirrors_) {
+		if (!mirror) { return false; }
+		size_t matched = checkpointMirrors_.size();
+		for (size_t index = 0; index < checkpointMirrors_.size(); ++index) {
+			if (!checkpointMirrors_[index]) { return false; }
+			if (!mirror->name.empty() && checkpointMirrors_[index]->eventId == mirror->name) {
+				if (matched != checkpointMirrors_.size()) { return false; }
+				matched = index;
+			}
+		}
+		// 以前の一枚だけのStageではevent_idなしも使えるようにします。
+		if (carryableMirrors_.size() == 1 && checkpointMirrors_[0]->eventId.empty()) { matched = 0; }
+		if (matched == checkpointMirrors_.size()) { return false; }
+		indices.push_back(matched);
+	}
+	return true;
+}
 // 以前のLevelDataを参照しないよう、全一覧を空にしてから現在のLevelDataを分類します。
 void StageMapObjectIndex::Build(const LevelLoader::LevelData& levelData)
 {
 	floor_ = nullptr;
 	playerStart_ = nullptr;
+	checkpoint_ = nullptr;
+	checkpoints_.clear();
+	checkpointMirror_ = nullptr;
+	checkpointMirrors_.clear();
 	carryableMirror_ = nullptr;
+	carryableMirrors_.clear();
 	chargeSwitch_ = nullptr;
 	mirrorFloor_ = nullptr;
 	orbitLight_ = nullptr;
+	movingLightSetup_ = nullptr;
+	movingLights_.clear();
 	staticLights_.clear();
 	fixedMirrors_.clear();
 	runtimeObjects_.clear();
@@ -81,14 +111,32 @@ void StageMapObjectIndex::Collect(const std::vector<LevelLoader::ObjectData>& ob
 			floor_ = &objectData;
 		} else if (objectData.tag == "PlayerStart") {
 			playerStart_ = &objectData;
+		} else if (objectData.objectType == "CHECKPOINT") {
+			checkpoint_ = &objectData;
+			checkpoints_.push_back(&objectData);
+			// 表示用モデルも通常描画へ渡し、当たり判定のない目印として使います。
+			if (objectData.type == "MESH" && !objectData.fileName.empty()) {
+				runtimeObjects_.push_back(&objectData);
+			}
+		} else if (objectData.objectType == "CHECKPOINT_MIRROR") {
+			checkpointMirror_ = &objectData;
+			checkpointMirrors_.push_back(&objectData);
 		} else if (objectData.objectType == "CARRYABLE_MIRROR") {
 			carryableMirror_ = &objectData;
+			carryableMirrors_.push_back(&objectData);
 		} else if (objectData.objectType == "CHARGE_SWITCH") {
 			chargeSwitch_ = &objectData;
 		} else if (objectData.objectType == "MIRROR_FLOOR") {
 			mirrorFloor_ = &objectData;
+		} else if (objectData.objectType == "MOVING_LIGHT_CONFIG") {
+			movingLightSetup_ = &objectData;
 		} else if (objectData.objectType == "ORBIT_LIGHT") {
 			orbitLight_ = &objectData;
+			movingLights_.push_back(&objectData);
+		} else if (objectData.objectType == "CEILING_SWEEP_LIGHT" ||
+			objectData.objectType == "HORIZONTAL_MOVE_LIGHT" ||
+			objectData.objectType == "BOTTOM_PULSE_LIGHT") {
+			movingLights_.push_back(&objectData);
 		} else if (objectData.objectType == "STATIC_LIGHT") {
 			staticLights_.push_back(&objectData);
 		} else if (objectData.tag == "Mirror") {

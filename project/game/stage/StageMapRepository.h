@@ -48,8 +48,7 @@ public:
 	int TakeRequestedStageId() { return selection_.TakeRequestedStageId(); }
 	int GetStageId() const { return selection_.GetStageId(); }
 	const std::string& GetJsonFilePath() const { return fileMonitor_.GetJsonFilePath(); }
-	// 編集用データを借ります。未読込ならnullptrで、再読込やClearを挟んで保持しないでください。
-	LevelLoader::LevelData* GetLevelData() { return levelData_.get(); }
+	// 読み込み済みデータは読み取り専用で借り、再読込やClearを挟んで保持しません。
 	const LevelLoader::LevelData* GetLevelData() const { return levelData_.get(); }
 	// 現在のCSVデータを借ります。CSVがなければ空で、再読込時には内容が置き換わります。
 	const MapChipField& GetMapChipField() const { return mapChipField_; }
@@ -57,6 +56,11 @@ public:
 	void Clear();
 
 private:
+	// Stageの既存Editorだけが保存対象を編集し、それ以外には変更可能なポインタを公開しません。
+	friend class Stage;
+	// 保存と取消の異常系を試す検証コードだけに、編集を許します。
+	friend class StageMapRepositorySmokeAccess;
+	LevelLoader::LevelData* EditLevelData() { return levelData_.get(); }
 	StageMapSelection selection_{};
 	StageMapFileMonitor fileMonitor_{};
 	std::unique_ptr<LevelLoader::LevelData> levelData_;

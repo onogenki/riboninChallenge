@@ -88,8 +88,8 @@ bool Model::Initialize(ModelCommon* modelCommon, const std::string& directoryPat
 	return true;
 }
 
-// 通常モデルの頂点・材質Bufferを設定し、各Meshに対応するTextureで描画します。
-void Model::Draw(uint32_t textureSrvIndexOverride)
+// 通常モデルの各Meshを元の材質で描き、指定がある部分だけ個体の画像に差し替えます。
+void Model::Draw(uint32_t textureSrvIndexOverride, const std::string* overrideMaterialName)
 {
 	ID3D12GraphicsCommandList* commandList = modelCommon_->GetDxCommon()->GetCommandList();
 
@@ -108,7 +108,9 @@ void Model::Draw(uint32_t textureSrvIndexOverride)
 	for (const MeshData& mesh : modelData_.meshes)
 	{
 		const MaterialData& material = modelData_.materials[mesh.materialIndex];
-		D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandle = textureSrvIndexOverride != UINT32_MAX
+		const bool useOverride = textureSrvIndexOverride != UINT32_MAX &&
+			(!overrideMaterialName || material.name == *overrideMaterialName);
+		D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandle = useOverride
 			? Engine::SrvManager::GetInstance()->GetGPUDescriptorHandle(textureSrvIndexOverride)
 			: Engine::TextureManager::GetInstance()->GetSrvHandleGPU(material.textureFilePath);
 		commandList->SetGraphicsRootDescriptorTable(2, textureSrvHandle);
@@ -320,6 +322,11 @@ bool Model::LoadModelFile(const std::string& directoryPath, const std::string& f
 	{
 		MaterialData materialData{};
 		aiMaterial* material = scene->mMaterials[materialIndex];
+		// 名前を保持し、共有Modelを変更せず画面用の材質を識別します。
+		aiString materialName;
+		if (material->Get(AI_MATKEY_NAME, materialName) == AI_SUCCESS) {
+			materialData.name = materialName.C_Str();
+		}
 		if (material->GetTextureCount(aiTextureType_DIFFUSE) != 0)
 		{
 			aiString textureFilePath;

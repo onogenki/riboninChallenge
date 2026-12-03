@@ -10,8 +10,8 @@
 namespace
 {
 	constexpr const char* kGameOverTexture = "resources/font/GameOver.png";
-	constexpr const char* kEnterRetryTexture = "resources/font/EnterRetry.png";
-	constexpr const char* kBackToStageSelectTexture = "resources/font/backSpaceStageSelect.png";
+	constexpr const char* kSpaceRetryTexture = "resources/font/SpaceRetry.png";
+	constexpr const char* kBackToStageSelectTexture = "resources/font/EnterStageSelect.png";
 }
 
 // 前方宣言したSpriteを、この実装ファイルで安全に生成します。
@@ -29,7 +29,7 @@ bool GameOverOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::Dir
 	}
 	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
 	if (!textureManager->LoadTexture(kGameOverTexture) ||
-		!textureManager->LoadTexture(kEnterRetryTexture) ||
+		!textureManager->LoadTexture(kSpaceRetryTexture) ||
 		!textureManager->LoadTexture(kBackToStageSelectTexture)) {
 		return false;
 	}
@@ -42,18 +42,20 @@ bool GameOverOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::Dir
 	gameOverSprite->SetTextureSize({ 1845.0f, 377.0f });
 
 	auto retrySprite = std::make_unique<Engine::Sprite>();
-	if (!retrySprite->Initialize(spriteCommon, kEnterRetryTexture)) {
+	if (!retrySprite->Initialize(spriteCommon, kSpaceRetryTexture)) {
 		return false;
 	}
-	retrySprite->SetTextureLeftTop({ 244.0f, 500.0f });
-	retrySprite->SetTextureSize({ 1529.0f, 941.0f });
+	// 現在の画像に含まれる文字全体を切り出し、上下を欠かさず表示します。
+	retrySprite->SetTextureLeftTop({ 376.0f, 468.0f });
+	retrySprite->SetTextureSize({ 824.0f, 592.0f });
 
 	auto backSprite = std::make_unique<Engine::Sprite>();
 	if (!backSprite->Initialize(spriteCommon, kBackToStageSelectTexture)) {
 		return false;
 	}
-	backSprite->SetTextureLeftTop({ 48.0f, 796.0f });
-	backSprite->SetTextureSize({ 1889.0f, 417.0f });
+	// ステージセレクト案内も、差し替え後の1500px画像に合わせます。
+	backSprite->SetTextureLeftTop({ 48.0f, 672.0f });
+	backSprite->SetTextureSize({ 1416.0f, 392.0f });
 
 	sprites_.push_back(std::move(gameOverSprite));
 	sprites_.push_back(std::move(retrySprite));
@@ -83,24 +85,22 @@ void GameOverOverlay::Update(float clientWidth, float clientHeight)
 	Engine::Sprite* retrySprite = sprites_[1].get();
 	const Vector2& retryTextureSize = retrySprite->GetTextureSize();
 	const float retryWidth = (std::min)(
-		clientWidth * 0.42f,
+		clientWidth * 0.36f,
 		clientHeight * 0.25f * retryTextureSize.x / retryTextureSize.y);
 	const float retryHeight = retryWidth * retryTextureSize.y / retryTextureSize.x;
 
 	Engine::Sprite* backSprite = sprites_[2].get();
 	const Vector2& backTextureSize = backSprite->GetTextureSize();
 	const float backWidth = (std::min)(
-		clientWidth * 0.72f,
+		clientWidth * 0.36f,
 		clientHeight * 0.2f * backTextureSize.x / backTextureSize.y);
 	const float backHeight = backWidth * backTextureSize.y / backTextureSize.x;
-	const float bottomMargin = clientHeight * 0.09f;
-	const float gap = clientHeight * 0.03f;
-	const float retryTop = clientHeight - bottomMargin - backHeight - gap - retryHeight;
-	retrySprite->SetPosition({ (clientWidth - retryWidth) * 0.5f, retryTop });
+	// Enterは左、Spaceは右へ置き、どちらも同じ高さに揃えます。
+	const float centerY = clientHeight * 0.72f;
+	retrySprite->SetPosition({ clientWidth * 0.75f - retryWidth * 0.5f, centerY - retryHeight * 0.5f });
 	retrySprite->SetSize({ retryWidth, retryHeight });
 	retrySprite->Update();
-	backSprite->SetPosition({ (clientWidth - backWidth) * 0.5f,
-		clientHeight - bottomMargin - backHeight });
+	backSprite->SetPosition({ clientWidth * 0.25f - backWidth * 0.5f, centerY - backHeight * 0.5f });
 	backSprite->SetSize({ backWidth, backHeight });
 	backSprite->Update();
 }

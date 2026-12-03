@@ -1,5 +1,16 @@
 #include "StageLightPuzzle.h"
 
+// モデルと鏡が準備された時だけ、先に更新されたライトでSwitchを進めます。
+void StageLightPuzzle::UpdateGimmick(const StageGimmickContext& context)
+{
+	if (!context.hazardLights || !context.puzzleMirror || !context.chargeSwitch ||
+		!context.doorSwitch || !context.lightDoor) {
+		return;
+	}
+	Update(context.deltaTime, *context.hazardLights, context.puzzleMirror,
+		context.chargeSwitch, context.doorSwitch, context.lightDoor);
+}
+
 #include "DirectXCommon.h"
 #include "FixedMirror.h"
 #include "Object3d.h"

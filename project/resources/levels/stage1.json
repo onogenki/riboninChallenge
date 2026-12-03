@@ -112,6 +112,138 @@
     "name": "scene",
     "objects": [
         {
+            "checkpoint_models": {
+                "current": "",
+                "passed": "",
+                "unreached": ""
+            },
+            "file_name": "stageObj/floor/floor.obj",
+            "name": "Checkpoint1",
+            "object_type": "CHECKPOINT",
+            "tag": "Checkpoint",
+            "texture_override": "resources/debug/white.png",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    0.05000000074505806,
+                    0.05000000074505806,
+                    0.05000000074505806
+                ],
+                "translation": [
+                    24.0,
+                    -1.899999976158142,
+                    40.0
+                ]
+            },
+            "type": "MESH"
+        },
+        {
+            "checkpoint_id": "Checkpoint1",
+            "event_id": "CarryableMirrorStart",
+            "name": "Checkpoint1Mirror",
+            "object_type": "CHECKPOINT_MIRROR",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    21.5,
+                    -0.800000011920929,
+                    40.0
+                ]
+            },
+            "type": "EMPTY"
+        },
+        {
+            "checkpoint_models": {
+                "current": "",
+                "passed": "",
+                "unreached": ""
+            },
+            "file_name": "stageObj/floor/floor.obj",
+            "name": "Checkpoint2",
+            "object_type": "CHECKPOINT",
+            "tag": "Checkpoint",
+            "texture_override": "resources/debug/white.png",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    0.05000000074505806,
+                    0.05000000074505806,
+                    0.05000000074505806
+                ],
+                "translation": [
+                    24.0,
+                    -1.899999976158142,
+                    62.0
+                ]
+            },
+            "type": "MESH"
+        },
+        {
+            "checkpoint_id": "Checkpoint2",
+            "event_id": "CarryableMirrorStart",
+            "name": "Checkpoint2Mirror1",
+            "object_type": "CHECKPOINT_MIRROR",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    21.5,
+                    -0.800000011920929,
+                    62.0
+                ]
+            },
+            "type": "EMPTY"
+        },
+        {
+            "checkpoint_id": "Checkpoint2",
+            "event_id": "CarryableMirror2",
+            "name": "Checkpoint2Mirror2",
+            "object_type": "CHECKPOINT_MIRROR",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    26.5,
+                    -0.800000011920929,
+                    62.0
+                ]
+            },
+            "type": "EMPTY"
+        },
+        {
             "name": "PlayerStart",
             "object_type": "PLAYER_START",
             "tag": "PlayerStart",
@@ -154,6 +286,31 @@
                     20.0,
                     -0.800000011920929,
                     30.0
+                ]
+            },
+            "type": "MESH"
+        },
+        {
+            "file_name": "debug/plane.obj",
+            "name": "CarryableMirror2",
+            "object_type": "CARRYABLE_MIRROR",
+            "spawn_on_checkpoint": true,
+            "tag": "CarryableMirror",
+            "transform": {
+                "rotation": [
+                    0.0,
+                    180.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.7999999523162842,
+                    1.7999999523162842,
+                    1.0
+                ],
+                "translation": [
+                    28.230117797851563,
+                    -0.7990000247955322,
+                    28.719104766845703
                 ]
             },
             "type": "MESH"
@@ -525,7 +682,7 @@
                     1.0
                 ],
                 "translation": [
-                    30.8,
+                    30.799999237060547,
                     1.0,
                     70.0
                 ]
@@ -536,9 +693,21 @@
             "name": "MirrorChargeSwitch",
             "object_type": "CHARGE_SWITCH",
             "transform": {
-                "rotation": [0.0, 0.0, 0.0],
-                "scaling": [0.45, 0.45, 0.45],
-                "translation": [29.0, 0.0, 68.0]
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    0.44999998807907104,
+                    0.44999998807907104,
+                    0.44999998807907104
+                ],
+                "translation": [
+                    29.0,
+                    0.0,
+                    68.0
+                ]
             },
             "type": "EMPTY"
         },
@@ -546,20 +715,52 @@
             "name": "FarMirrorFloor",
             "object_type": "MIRROR_FLOOR",
             "transform": {
-                "rotation": [0.0, 0.0, 0.0],
-                "scaling": [2.25, 2.25, 1.0],
-                "translation": [24.0, -1.985, 67.0]
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    2.25,
+                    2.25,
+                    1.0
+                ],
+                "translation": [
+                    24.0,
+                    -1.9850000143051147,
+                    67.0
+                ]
             },
             "type": "EMPTY"
         },
         {
+            "control_points": [
+                [
+                    17.0,
+                    0.0,
+                    66.0
+                ]
+            ],
             "name": "FarStaticLight1",
             "object_type": "STATIC_LIGHT",
-            "control_points": [[17.0, 0.0, 66.0]],
+            "path_loop": true,
+            "path_speed": 1.0,
             "transform": {
-                "rotation": [0.0, 0.0, 0.0],
-                "scaling": [1.0, 1.0, 1.0],
-                "translation": [33.0, 0.0, 66.0]
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    33.0,
+                    0.0,
+                    66.0
+                ]
             },
             "type": "EMPTY"
         },
@@ -567,20 +768,52 @@
             "name": "MiddleOrbitLight",
             "object_type": "ORBIT_LIGHT",
             "transform": {
-                "rotation": [0.0, 0.0, 0.0],
-                "scaling": [1.0, 1.0, 1.0],
-                "translation": [24.0, 0.0, 50.0]
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    24.0,
+                    0.0,
+                    50.0
+                ]
             },
             "type": "EMPTY"
         },
         {
+            "control_points": [
+                [
+                    33.0,
+                    2.5,
+                    70.0
+                ]
+            ],
             "name": "FarStaticLight2",
             "object_type": "STATIC_LIGHT",
-            "control_points": [[33.0, 2.5, 70.0]],
+            "path_loop": true,
+            "path_speed": 1.0,
             "transform": {
-                "rotation": [0.0, 0.0, 0.0],
-                "scaling": [1.0, 1.0, 1.0],
-                "translation": [17.0, 2.5, 70.0]
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scaling": [
+                    1.0,
+                    1.0,
+                    1.0
+                ],
+                "translation": [
+                    17.0,
+                    2.5,
+                    70.0
+                ]
             },
             "type": "EMPTY"
         },

@@ -136,3 +136,14 @@ private:
 	float height_ = 4.0f;
 	bool isReflectBackface_ = true;
 };
+
+class ObbCollider;
+
+// 固定鏡と手持ち鏡に共通する反射面と当たり判定だけを借りるための契約です。
+class MirrorSurface
+{
+public:
+	virtual ~MirrorSurface() = default;
+	virtual const Mirror& GetMirror() const = 0;
+	virtual const ObbCollider& GetCollider() const = 0;
+};

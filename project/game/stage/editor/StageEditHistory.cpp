@@ -43,6 +43,9 @@ namespace
 	{
 		if (a.type != b.type || a.name != b.name || a.tag != b.tag ||
 			a.objectType != b.objectType || a.fileName != b.fileName ||
+			a.textureOverride != b.textureOverride || a.checkpointId != b.checkpointId ||
+			a.spawnOnCheckpoint != b.spawnOnCheckpoint ||
+			a.checkpointModels != b.checkpointModels ||
 			!EqualVector3(a.translation, b.translation) ||
 			!EqualVector3(a.rotation, b.rotation) ||
 			!EqualVector3(a.scaling, b.scaling) ||

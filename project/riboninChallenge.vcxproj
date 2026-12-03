@@ -425,6 +425,7 @@
   <ItemGroup>
     <!-- Visual Studioが個別に追跡できるよう、game側もワイルドカードを使わず列挙します。 -->
     <ClCompile Include="game\GameSceneRegistration.cpp" />
+	<ClCompile Include="game\StageProgress.cpp" />
 	<ClCompile Include="game\gameOver\GameOverScene.cpp" />
 	<ClCompile Include="game\gameOver\GameOverOverlay.cpp" />
 	<ClCompile Include="game\stageClear\StageClearScene.cpp" />
@@ -470,11 +471,11 @@
     <ClCompile Include="game\stage\render\StageSceneRenderer.cpp" />
     <ClCompile Include="game\stage\render\StageRenderContext.cpp" />
     <ClCompile Include="game\stage\StageStart.cpp" />
-    <ClCompile Include="game\stage\StageTitleOverlay.cpp" />
     <ClCompile Include="game\stage\StagePauseOverlay.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="game\GameSceneRegistration.h" />
+	<ClInclude Include="game\StageProgress.h" />
 	<ClInclude Include="game\gameOver\GameOverScene.h" />
 	<ClInclude Include="game\gameOver\GameOverOverlay.h" />
 	<ClInclude Include="game\stageClear\StageClearScene.h" />
@@ -506,6 +507,7 @@
     <ClInclude Include="game\stage\StageCameraEvents.h" />
     <ClInclude Include="game\stage\StageCollisionWorld.h" />
     <ClInclude Include="game\stage\StageHazardLights.h" />
+    <ClInclude Include="game\stage\StageGimmick.h" />
     <ClInclude Include="game\stage\StageLightPuzzle.h" />
     <ClInclude Include="game\stage\StageLighting.h" />
 	<ClInclude Include="game\stage\StageLightDeath.h" />
@@ -517,7 +519,6 @@
     <ClInclude Include="game\stage\render\StageSceneRenderer.h" />
     <ClInclude Include="game\stage\render\StageRenderContext.h" />
     <ClInclude Include="game\stage\StageStart.h" />
-    <ClInclude Include="game\stage\StageTitleOverlay.h" />
     <ClInclude Include="game\stage\StagePauseOverlay.h" />
   </ItemGroup>
   <ItemGroup>

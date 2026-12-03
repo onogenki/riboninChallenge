@@ -20,6 +20,7 @@
 #include "SceneManager.h"
 #include "SkyBox.h"
 #include "SpriteCommon.h"
+#include "Sprite.h"
 #include "SrvManager.h"
 #include "StageMapObjectIndex.h"
 #include "StageMapChipFactory.h"
@@ -30,10 +31,11 @@
 #include "render/StagePlayerGlow.h"
 #include "render/StageRenderContext.h"
 #include "render/StageSceneRenderer.h"
-#include "StageTitleOverlay.h"
 #include "StagePauseOverlay.h"
 #include "../gameOver/GameOverScene.h"
+#include "../StageProgress.h"
 #include "debug/StagePuzzleDebugUi.h"
+#include <algorithm>
 #include <cmath>
 #include <dinput.h>
 #include <functional>
@@ -42,8 +44,122 @@
 
 using namespace MyMath;
 
+// 実入力とScene切替の予約を借り、状態ごとの判断を同じ条件で確認できるようにします。
+struct StagePauseInput
+{
+	bool active = false;
+	bool tabPressed = false;
+	bool confirmPressed = false;
+	int selection = 0;
+	std::function<bool()> restart;
+	std::function<bool()> requestStageSelect;
+};
+
+// Stageは現在の状態へ入力を委譲し、各状態が次の状態と更新停止を決めます。
+class StagePauseMode
+{
+public:
+	virtual ~StagePauseMode() = default;
+	virtual const StagePauseMode& Update(const StagePauseInput& input, bool& stopGameplay) const = 0;
+	virtual bool IsPlaying() const { return false; }
+};
+
 namespace
 {
+	const StagePauseMode& GetPlayingMode();
+	const StagePauseMode& GetPausedMode();
+	const StagePauseMode& GetLeavingMode();
+
+	class StagePlayingMode final : public StagePauseMode
+	{
+	public:
+		// Tabを押したフレームから本編更新を止めてPauseへ移ります。
+		const StagePauseMode& Update(const StagePauseInput& input, bool& stopGameplay) const override
+		{
+			if (input.active && input.tabPressed) {
+				stopGameplay = true;
+				return GetPausedMode();
+			}
+			stopGameplay = false;
+			return *this;
+		}
+		bool IsPlaying() const override { return true; }
+	};
+
+	class StagePausedMode final : public StagePauseMode
+	{
+	public:
+		// Spaceで選択した操作だけを実行し、失敗した場合は停止を維持します。
+		const StagePauseMode& Update(const StagePauseInput& input, bool& stopGameplay) const override
+		{
+			stopGameplay = true;
+			if (!input.active) { return *this; }
+			// Tabでも再開し、そのフレームは従来どおり本編更新を待ちます。
+			if (input.tabPressed) { return GetPlayingMode(); }
+			if (!input.confirmPressed) { return *this; }
+			if (input.selection == 0) { return GetPlayingMode(); }
+			if (input.selection == 1) {
+				return input.restart && input.restart() ? GetPlayingMode() : *this;
+			}
+			return input.requestStageSelect && input.requestStageSelect()
+				? GetLeavingMode() : *this;
+		}
+	};
+
+	class StageLeavingMode final : public StagePauseMode
+	{
+	public:
+		// フェードとScene切替が完了するまで本編を再開しません。
+		const StagePauseMode& Update(const StagePauseInput&, bool& stopGameplay) const override
+		{
+			stopGameplay = true;
+			return *this;
+		}
+	};
+
+	const StagePauseMode& GetPlayingMode() { static const StagePlayingMode mode; return mode; }
+	const StagePauseMode& GetPausedMode() { static const StagePausedMode mode; return mode; }
+	const StagePauseMode& GetLeavingMode() { static const StageLeavingMode mode; return mode; }
+
+	// Pauseの選択と遷移失敗時の停止を、Sceneを切り替えずに確認します。
+	bool CheckPauseModeTransitions()
+	{
+		const StagePauseMode* mode = &GetPlayingMode();
+		bool stopped = false;
+		StagePauseInput input{};
+		input.active = true;
+		input.tabPressed = true;
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPausedMode() || !stopped) { return false; }
+		// ポーズ中のTabでも再開し、解除フレームは更新しないことを確認します。
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPlayingMode() || !stopped) { return false; }
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPausedMode() || !stopped) { return false; }
+		input.tabPressed = false;
+		input.confirmPressed = true;
+		input.selection = 1;
+		input.restart = []() { return false; };
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPausedMode() || !stopped) { return false; }
+		input.restart = []() { return true; };
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPlayingMode() || !stopped) { return false; }
+		input.confirmPressed = false;
+		input.tabPressed = true;
+		mode = &mode->Update(input, stopped);
+		if (mode != &GetPausedMode() || !stopped) { return false; }
+		input.tabPressed = false;
+		input.selection = 2;
+		input.confirmPressed = true;
+		input.requestStageSelect = []() { return true; };
+		mode = &mode->Update(input, stopped);
+		return mode == &GetLeavingMode() && stopped;
+	}
+
+	constexpr const char* kCarryMirrorParticleGroup = "StageCarryMirrorSparkle";
+	constexpr const char* kSecondMirrorParticleGroup = "StageSecondMirrorRing";
+	constexpr const char* kCarryMirrorParticleTexture = "Resources/debug/circle2.png";
 	constexpr const char* kSkyBoxTexturePath = "Resources/backGround/skybox-night-cube.dds";
 	constexpr const char* kGoalTag = "Goal";
 	// CSVの一マスを、ゲーム内でも1x1x1のブロックとして配置します。
@@ -56,21 +172,13 @@ namespace
 	constexpr float kStageMapChipPlayerY = -1.18f;
 	// JSONに携帯鏡がないStageではFactoryと同じ開始位置を使います。
 	const Vector3 kDefaultCarryableMirrorPosition{ -2.5f, -0.8f, 4.5f };
-	// 提出用Titleだけが使う、Edit Viewで決めた固定Cameraの位置と角度です。
-	const Vector3 kTemporaryTitleCameraPosition{ 16.703f, 0.689f, 37.457f };
-	const Vector3 kTemporaryTitleCameraRotationDegrees{ 0.335f, -183.0f, 0.0f };
 }
 
-// 仮Titleと本編の案内を別々に所有し、Sceneごとの表示条件を混ぜません。
-Stage::Stage(int initialStageId, bool startsWithTemporaryTitle)
+// Stage番号と本編のPause案内を準備します。
+Stage::Stage(int initialStageId)
 	: stageMapRepository_(initialStageId)
-	, startsWithTemporaryTitle_(startsWithTemporaryTitle)
 {
-	if (startsWithTemporaryTitle_) {
-		stageTitleOverlay_ = std::make_unique<StageTitleOverlay>();
-	} else {
-		stagePauseOverlay_ = std::make_unique<StagePauseOverlay>();
-	}
+	stagePauseOverlay_ = std::make_unique<StagePauseOverlay>();
 }
 
 // 共通Stageが所有するPlayer・Mirror・Rendererを、完全な型を知る場所で破棄します。
@@ -82,8 +190,10 @@ void Stage::Initialize()
 {
 	const std::string stageLogPrefix = "Stage " + std::to_string(GetStageId()) + " initialization failed: ";
 	isStageReady_ = false;
-	isTemporaryTitleActive_ = startsWithTemporaryTitle_;
-	pauseState_ = PauseState::kPlaying;
+	pauseState_ = &GetPlayingMode();
+	mirrorWarpHoldSeconds_ = 0.0f;
+	mirrorWarpHoldEligible_ = false;
+	mirrorWarpLockRemaining_ = 0.0f;
 	lightDeath_.Reset();
 	stageGoal_.ClearGoal();
 	isLeavingForGameOver_ = false;
@@ -113,7 +223,7 @@ void Stage::Initialize()
 		PostQuitMessage(1);
 		return;
 	}
-	// 仮Titleと本編のどちらでも、完成したCameraを使う夜空を一度だけ生成します。
+	// 完成したCameraを使う夜空を一度だけ生成します。
 	skyBox_ = Engine::Object3dFactory::CreateSkyBox(
 		Engine::DirectXCommon::GetInstance(), cameraManager_->GetActiveCamera(), kSkyBoxTexturePath);
 	if (!skyBox_) {
@@ -127,25 +237,26 @@ void Stage::Initialize()
 		PostQuitMessage(1);
 		return;
 	}
-	if (!isTemporaryTitleActive_) {
-		// 本編だけでPlayer周囲の光を作り、固定Cameraの仮Titleの景色は保ちます。
-		playerGlow_ = std::make_unique<StagePlayerGlow>();
-		if (!playerGlow_->Initialize(Engine::DirectXCommon::GetInstance())) {
-			Logger::Log(stageLogPrefix + "player glow renderer could not be prepared.");
-			PostQuitMessage(1);
-			return;
-		}
-	}
-	if (isTemporaryTitleActive_ &&
-		!stageTitleOverlay_->Initialize(Engine::SpriteCommon::GetInstance(), Engine::DirectXCommon::GetInstance())) {
-		// Titleの共通Pipelineが未完成なら描画へ進めず、素材欠損も同じ失敗として止めます。
-		Logger::Log("Temporary title initialization failed: Sprite pipeline or texture could not be prepared.");
+	// Player周囲の光を作ります。
+	playerGlow_ = std::make_unique<StagePlayerGlow>();
+	if (!playerGlow_->Initialize(Engine::DirectXCommon::GetInstance())) {
+		Logger::Log(stageLogPrefix + "player glow renderer could not be prepared.");
 		PostQuitMessage(1);
 		return;
 	}
+
+	if (!Engine::ParticleManager::GetInstance()->CreateParticleGroup(kCarryMirrorParticleGroup, kCarryMirrorParticleTexture) ||
+		!Engine::ParticleManager::GetInstance()->CreateRingParticleGroup(kSecondMirrorParticleGroup, "Resources/debug/white.png")) {
+		Logger::Log(stageLogPrefix + "carry mirror sparkle group could not be prepared.");
+		PostQuitMessage(1);
+		return;
+	}
+	// 二枚目の輪はCameraを向け、横から見ても形が分かるようにします。
+	Engine::ParticleManager::GetInstance()->SetBillboardEnabled(kSecondMirrorParticleGroup, true);
+
 	if (stagePauseOverlay_ &&
 		!stagePauseOverlay_->Initialize(Engine::SpriteCommon::GetInstance(), Engine::DirectXCommon::GetInstance())) {
-		Logger::Log(stageLogPrefix + "pause Sprite pipeline or texture could not be prepared.");
+		Logger::Log(stageLogPrefix + "HP or pause Sprite pipeline or texture could not be prepared.");
 		PostQuitMessage(1);
 		return;
 	}
@@ -238,10 +349,11 @@ bool Stage::InitializeStageMap()
 	collisionWorld_.Rebuild({
 		floor_,
 		&fixedMirrors_,
-		fixedMirrors_.empty() ? nullptr : carryableMirror_.get(),
+		carryableMirror_.get(),
 		fixedMirrors_.empty() ? nullptr : &lightPuzzle_,
 		&stageMapRuntime_,
 		!fixedMirrors_.empty() && lightDoor_ != nullptr,
+		&additionalCarryableMirrors_,
 	});
 	return true;
 }
@@ -273,26 +385,17 @@ bool Stage::InitializePlayerAndCamera()
 	// 建物の外壁だけは越えないようにし、室内壁の向こうはシルエット表示を優先します。
 	cameraController_->SetWallAvoidanceEnabled(true);
 
-	// 本編Cameraの完成位置を保存し、Title中は登場演出をまだ進めません。
+	// 本編Cameraの完成位置を保存し、登場演出を開始します。
 	stageStart_ = std::make_unique<StageStart>();
 	stageStartGameplayCameraPosition_ = mainCamera_->GetTranslate();
 	stageStartGameplayCameraRotate_ = mainCamera_->GetRotate();
-	if (isTemporaryTitleActive_) {
-		constexpr float kDegreeToRadian = std::numbers::pi_v<float> / 180.0f;
-		mainCamera_->SetTranslate(kTemporaryTitleCameraPosition);
-		mainCamera_->SetRotate({
-			kTemporaryTitleCameraRotationDegrees.x * kDegreeToRadian,
-			kTemporaryTitleCameraRotationDegrees.y * kDegreeToRadian,
-			kTemporaryTitleCameraRotationDegrees.z * kDegreeToRadian,
-		});
-	} else {
-		BeginStageStart();
-	}
+	BeginStageStart();
+
 	stageEditor_.Initialize();
 	return true;
 }
 
-// Title中は開始せず、Stage1本編の初期化時にPlayer登場演出を開始します。
+// Stageの初期化時にPlayer登場演出を開始します。
 void Stage::BeginStageStart()
 {
 	if (!stageStart_ || !player_ || !mainCamera_) {
@@ -326,24 +429,770 @@ void Stage::InitializeGameplaySmoke()
 		},
 		&hazardLights_,
 		&lightPuzzle_,
+		stagePauseOverlay_.get(),
+		CheckPauseModeTransitions,
+		[this]()
+		{
+			// テスト時だけ鏡を拾って置いた状態にし、開始地点と実際の床を使って確認します。
+			if (!stagePauseOverlay_ || stagePauseOverlay_->GetPickupSprites().size() != 1) {
+				return false;
+			}
+			const Vector3 playerPosition = player_->GetPosition();
+			const Vector3 start = carryableMirror_->GetStartPosition();
+			const bool unavailableBeforePickup = !carryableMirror_->HasBeenCarried() &&
+				!carryableMirror_->CanReturnToStart(start);
+			Engine::Camera promptCamera;
+			promptCamera.SetTranslate({ start.x, start.y + 2.25f, start.z - 30.0f });
+			promptCamera.Update();
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), start, true, 1280.0f, 720.0f);
+			const bool pickupPrompt = stagePauseOverlay_->IsPickupPromptVisible() &&
+				stagePauseOverlay_->GetPickupSprites().size() == 1;
+			const Vector2 startPromptPosition = stagePauseOverlay_->GetPickupSprites().front()->GetPosition();
+			const Vector3 farPosition{ start.x, start.y, start.z - 8.0f };
+			player_->SetPosition(farPosition);
+			UpdateMirrorInteraction(true, true, 1.1f);
+			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+			// まだ拾っていない鏡もワープ不可を知らせ、実際の位置は変えません。
+			const bool noWarpBeforePickup = Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f &&
+				stagePauseOverlay_->IsNoWarpPromptVisible();
+			UpdateMirrorInteraction(false, false, 0.0f);
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+			carryableMirror_->SetCarried(true);
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), start, true, 1280.0f, 720.0f);
+			const bool noPromptWhileCarried = !stagePauseOverlay_->IsPickupPromptVisible();
+			carryableMirror_->SetCarried(false);
+			const Vector3 droppedPosition{ start.x + 7.0f, start.y, start.z };
+			carryableMirror_->SetDroppedPosition(droppedPosition);
+			// 移動した鏡自身には粒子を出さず、対応する初期地点に一粒だけ出るか確認します。
+			auto* particles = Engine::ParticleManager::GetInstance();
+			particles->ClearParticles(kCarryMirrorParticleGroup);
+			particles->ClearParticles(kSecondMirrorParticleGroup);
+			UpdateCarryMirrorParticles(0.21f);
+			// 出現前の鏡２は、接触・反射・パーティクルに参加しません。
+			bool dormantMirrorExcluded = true;
+			const auto reflectors = GetLaserReflectors();
+			for (const auto& mirror : additionalCarryableMirrors_) {
+				if (mirror && !mirror->IsActive()) {
+					Engine::ParticlePlaybackSnapshot hiddenParticle{};
+					const bool hasHiddenParticle = particles->GetPlaybackSnapshot(kSecondMirrorParticleGroup, hiddenParticle) && hiddenParticle.count != 0;
+					dormantMirrorExcluded = dormantMirrorExcluded && !mirror->GetCollider().IsEnabled() &&
+						!mirror->CanBePickedUp(mirror->GetStartPosition()) && !mirror->CanReturnToStart(mirror->GetStartPosition()) &&
+						std::find(reflectors.begin(), reflectors.end(), &mirror->GetMirror()) == reflectors.end() && !hasHiddenParticle;
+				}
+			}
+			StageMapObjectIndex particleIndex;
+			if (const auto* level = stageMapRepository_.GetLevelData()) { particleIndex.Build(*level); }
+			const auto& particleMirrors = particleIndex.GetCarryableMirrors();
+			const bool isFirst = particleMirrors.empty() || particleMirrors.front()->name == carryableMirrorName_;
+			Engine::ParticlePlaybackSnapshot particle{};
+			const bool startParticleOnly = particles->GetPlaybackSnapshot(
+				isFirst ? kCarryMirrorParticleGroup : kSecondMirrorParticleGroup, particle) &&
+				particle.count == 1 && Length(Subtract(particle.transform.translate, start)) < 4.0f &&
+				Length(Subtract(particle.transform.translate, droppedPosition)) > 4.0f;
+			particles->ClearParticles(kCarryMirrorParticleGroup);
+			particles->ClearParticles(kSecondMirrorParticleGroup);
+			const bool canRecall = carryableMirror_->CanReturnToStart(start);
+			// ワープ可能かどうかに関係なく、置いた鏡の呼び戻し先を案内します。
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), farPosition, true, 1280.0f, 720.0f);
+			const bool startPromptWhenWarpAvailable = stagePauseOverlay_->IsPickupPromptVisible();
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), start, true, 1280.0f, 720.0f);
+			const Vector2 recallPromptPosition = stagePauseOverlay_->GetPickupSprites().front()->GetPosition();
+			const bool recallPrompt = stagePauseOverlay_->IsPickupPromptVisible() &&
+				stagePauseOverlay_->GetPickupSprites().size() == 1 &&
+				std::abs(recallPromptPosition.x - startPromptPosition.x) < 0.01f &&
+				std::abs(recallPromptPosition.y - startPromptPosition.y) < 0.01f;
+			// 初期地点と鏡の両方に届く時も、同じ一枚を拾える鏡の位置へ出します。
+			const Vector3 overlapPosition{ start.x + 3.5f, start.y, start.z };
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), overlapPosition, true, 1280.0f, 720.0f);
+			const Vector2 overlapPromptPosition = stagePauseOverlay_->GetPickupSprites().front()->GetPosition();
+			const bool pickupPreferred = stagePauseOverlay_->IsPickupPromptVisible() &&
+				carryableMirror_->CanBePickedUp(overlapPosition) &&
+				!carryableMirror_->CanReturnToStart(overlapPosition) &&
+				overlapPromptPosition.x > startPromptPosition.x + 1.0f;
+			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), droppedPosition, true, 1280.0f, 720.0f);
+			const Vector2 droppedPromptPosition = stagePauseOverlay_->GetPickupSprites().front()->GetPosition();
+			const bool droppedPrompt = stagePauseOverlay_->IsPickupPromptVisible() &&
+				std::abs(droppedPromptPosition.x - overlapPromptPosition.x) < 0.01f;
+			// 横向きで置いた鏡を呼び戻しても、初期位置では通常の縦向きに戻します。
+			carryableMirror_->SetCarried(true);
+			carryableMirror_->Update(0.05f, droppedPosition, 0.0f, false, false, 0.0f, true);
+			carryableMirror_->Update(0.05f, droppedPosition, 0.0f, false, false, 0.0f, false);
+			carryableMirror_->Update(0.01f, droppedPosition, 0.0f, true);
+			carryableMirror_->SetDroppedPosition(droppedPosition);
+			const bool wasHorizontalBeforeRecall = carryableMirror_->IsPlacedHorizontally();
+			player_->SetPosition(start);
+			const bool recallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
+			UpdateMirrorInteraction(false, false, 0.0f);
+			const bool restored = wasHorizontalBeforeRecall &&
+				Length(Subtract(carryableMirror_->GetMirror().GetCenter(), start)) < 0.001f &&
+				!carryableMirror_->IsPlacedHorizontally() &&
+				!carryableMirror_->CanReturnToStart(start);
+			player_->SetPosition(farPosition);
+			UpdateMirrorInteraction(true, true, 0.4f);
+			UpdateMirrorInteraction(false, true, 0.5f);
+			const bool waitsForHold = Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f;
+			UpdateMirrorInteraction(false, true, 0.2f);
+			const bool warped = Length(Subtract(player_->GetPosition(), farPosition)) > 0.001f;
+			const bool nearMirror = carryableMirror_->CanBePickedUp(player_->GetPosition());
+			const Vector3 warpedPosition = player_->GetPosition();
+			UpdateMirrorInteraction(false, true, 1.1f);
+			const bool onlyOnce = Length(Subtract(player_->GetPosition(), warpedPosition)) < 0.001f;
+			UpdateMirrorInteraction(false, false, 0.0f);
+			// 正面が壁の時は別方向を選び、全面が塞がれた時は移動先を返しません。
+			const Vector3 normal = carryableMirror_->GetMirror().GetNormal();
+			const Vector3 offset = Subtract(player_->GetSphere().center, player_->GetPosition());
+			const float baseY = start.y + GetStagePlayerStartPosition().y - carryableMirror_->GetStartPosition().y;
+			const float floorY = baseY + offset.y - player_->GetSphere().radius - 0.5f;
+			const MyMath::OBB floor = Collision::MakeOBB(
+				{ { 1.0f, 1.0f, 1.0f }, {}, { start.x, floorY, start.z } }, { 10.0f, 0.5f, 10.0f });
+			const MyMath::OBB wall = Collision::MakeOBB(
+				{ { 1.0f, 1.0f, 1.0f }, {}, { start.x + normal.x * 2.5f, baseY + offset.y,
+					start.z + normal.z * 2.5f } }, { 1.3f, 2.0f, 1.3f });
+			Vector3 safePosition{};
+			const bool avoidedWall = FindMirrorWarpPosition({ floor, wall }, safePosition) &&
+				!Collision::SphereOBB({ Add(safePosition, offset), player_->GetSphere().radius }, wall).isCollision;
+			// 移動先が壁の外でも、鏡と移動先の間を薄い壁が遮る場合は選びません。
+			const MyMath::OBB thinWall = Collision::MakeOBB(
+				{ { 1.0f, 1.0f, 1.0f }, {}, { start.x + normal.x, baseY + offset.y,
+					start.z + normal.z } }, { 0.3f, 2.0f, 0.3f });
+			Vector3 cornerPosition{};
+			const bool foundSameSide = FindMirrorWarpPosition(
+				{ floor, carryableMirror_->GetObb(), thinWall }, cornerPosition) &&
+				!Collision::SegmentOBB({ start.x, cornerPosition.y + offset.y, start.z },
+					Add(cornerPosition, offset), thinWall).isHit;
+			const MyMath::OBB enclosure = Collision::MakeOBB(
+				{ { 1.0f, 1.0f, 1.0f }, {}, { start.x, baseY, start.z } }, { 10.0f, 10.0f, 10.0f });
+			const bool rejectsBlocked = !FindMirrorWarpPosition({ floor, enclosure }, safePosition);
+			// NoEは操作時に出て、振動後に静止し、一定時間で消えることを確認します。
+			stagePauseOverlay_->ShowNoWarpPrompt();
+			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+			const bool noWarpShown = stagePauseOverlay_->IsNoWarpPromptVisible();
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.5f, false, false);
+			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+			const Vector2 stoppedPosition = stagePauseOverlay_->GetNoWarpSprites().front()->GetPosition();
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.1f, false, false);
+			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+			const Vector2 stillPosition = stagePauseOverlay_->GetNoWarpSprites().front()->GetPosition();
+			const bool noWarpStopped = stagePauseOverlay_->IsNoWarpPromptVisible() &&
+				std::abs(stoppedPosition.x - stillPosition.x) < 0.01f;
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.4f, false, false);
+			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+			const bool noWarpHidden = !stagePauseOverlay_->IsNoWarpPromptVisible();
+			// 中間地点では置いた鏡だけを移し、所持中は位置を変えずに復帰先を更新します。
+			bool checkpointOk = true;
+			if (hasCheckpoint_) {
+				checkpointReached_ = false;
+				carryableMirror_->SetCarried(false);
+				carryableMirror_->SetDroppedPosition(droppedPosition);
+				player_->SetPosition(checkpointPosition_);
+				UpdateCheckpoint();
+				const bool primaryMoves = std::find(checkpoints_[0].mirrorNames.begin(),
+					checkpoints_[0].mirrorNames.end(), carryableMirrorName_) != checkpoints_[0].mirrorNames.end();
+				const Vector3 expectedPosition = primaryMoves ? checkpointMirrorPosition_ : droppedPosition;
+				const bool movedDropped = checkpointReached_ &&
+					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), expectedPosition)) < 0.001f;
+				// 死亡演出完了後の実際の復帰処理で、Playerと鏡が中間地点へ戻ることを確認します。
+				lightDeath_.Reset();
+				lightDeath_.Begin(*player_, stageLightWarning_);
+				UpdateLightDeath(1.1f);
+				const bool respawnedAtCheckpoint = !lightDeath_.IsPlaying() &&
+					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f &&
+					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), checkpointMirrorPosition_)) < 0.001f &&
+					!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
+				// 中間地点からやり直してもHPは2のまま、所持状態は初期化されます。
+				carryableMirror_->SetCarried(true);
+				const bool restarted = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
+					(!stageStart_ || (!stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying())) &&
+					checkpointReached_ && !carryableMirror_->HasBeenCarried() &&
+					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f;
+				lightDeath_.Reset();
+				stageLightWarning_.Reset(*player_);
+				carryableMirror_->SetDroppedPosition(droppedPosition);
+				UpdateCheckpoint();
+				const bool onlyOnce = Length(Subtract(carryableMirror_->GetMirror().GetCenter(), droppedPosition)) < 0.001f;
+				checkpointReached_ = false;
+				carryableMirror_->SetCarried(true);
+				const Vector3 carriedBefore = carryableMirror_->GetMirror().GetCenter();
+				UpdateCheckpoint();
+				const bool keptCarried = checkpointReached_ && carryableMirror_->IsCarried() &&
+					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), carriedBefore)) < 0.001f &&
+					Length(Subtract(carryableMirror_->GetStartPosition(), checkpointMirrorPosition_)) < 0.001f;
+				checkpointOk = movedDropped && respawnedAtCheckpoint && restarted && onlyOnce && keptCarried;
+				checkpointReached_ = false;
+				carryableMirror_->SetCarried(false);
+				carryableMirror_->SetStartPosition(start);
+				carryableMirror_->ResetForRespawn();
+			}
+			// 二つ以上の地点では、先へ進んだ後に戻っても復帰先が巻き戻らないことを確認します。
+			bool multipleCheckpointsOk = true;
+			if (checkpoints_.size() >= 2) {
+				const Vector3 savedPrimary = carryableMirror_->GetStartPosition();
+				std::vector<Vector3> savedOthers;
+				std::vector<bool> savedOtherActive;
+				for (const auto& mirror : additionalCarryableMirrors_) {
+					savedOthers.push_back(mirror ? mirror->GetStartPosition() : Vector3{});
+					savedOtherActive.push_back(mirror && mirror->IsActive());
+				}
+				checkpointReached_ = false;
+				player_->SetPosition(checkpoints_[0].position);
+				UpdateCheckpoint();
+				const bool firstReached = activeCheckpointIndex_ == 0 &&
+					(savedOtherActive.empty() || !additionalCarryableMirrors_[0] || additionalCarryableMirrors_[0]->IsActive() == savedOtherActive[0]);
+				player_->SetPosition(checkpoints_[1].position);
+				UpdateCheckpoint();
+				multipleCheckpointsOk = firstReached && activeCheckpointIndex_ == 1;
+				for (size_t slot = 0; slot < checkpoints_[1].mirrorNames.size(); ++slot) {
+					const std::string& name = checkpoints_[1].mirrorNames[slot];
+					const Vector3& expected = checkpoints_[1].mirrorPositions[slot];
+					if (name == carryableMirrorName_) {
+						multipleCheckpointsOk = multipleCheckpointsOk &&
+							Length(Subtract(carryableMirror_->GetStartPosition(), expected)) < 0.001f;
+					}
+					for (size_t other = 0; other < additionalCarryableMirrorNames_.size(); ++other) {
+						if (name == additionalCarryableMirrorNames_[other] && additionalCarryableMirrors_[other]) {
+							multipleCheckpointsOk = multipleCheckpointsOk &&
+								Length(Subtract(additionalCarryableMirrors_[other]->GetStartPosition(), expected)) < 0.001f;
+						}
+					}
+				}
+				// 二つ目の地点で死亡しても、HPを減らしたまま両方の鏡が各復帰先へ戻ります。
+				if (additionalCarryableMirrors_.size() == 1 && additionalCarryableMirrors_[0]) {
+					CarryableMirror* other = additionalCarryableMirrors_[0].get();
+					const Vector3 primaryStart = carryableMirror_->GetStartPosition();
+					const Vector3 otherStart = other->GetStartPosition();
+					const Vector3 secondRespawn = checkpointPosition_;
+					other->SetCarried(true);
+					lastDroppedMirror_ = other;
+					lightDeath_.Reset();
+					lightDeath_.Begin(*player_, stageLightWarning_);
+					UpdateLightDeath(1.1f);
+					const bool secondRespawnOk = other->IsActive() && lightDeath_.GetRemainingHp() == 2 && !lightDeath_.IsPlaying() &&
+						!lastDroppedMirror_ && !carryableMirror_->HasBeenCarried() && !other->HasBeenCarried() &&
+						Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
+						Length(Subtract(carryableMirror_->GetMirror().GetCenter(), primaryStart)) < 0.001f &&
+						Length(Subtract(other->GetMirror().GetCenter(), otherStart)) < 0.001f;
+					// 死亡後の長押しは、二枚のうち最後に使った鏡へも移動せずNoEを表示します。
+					player_->SetPosition(farPosition);
+					UpdateMirrorInteraction(true, true, 1.1f);
+					stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+					const bool secondWarpBlocked = Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f &&
+						stagePauseOverlay_->IsNoWarpPromptVisible();
+					UpdateMirrorInteraction(false, false, 0.0f);
+					stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+					const bool secondRestartOk = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
+						activeCheckpointIndex_ == 1 && Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
+						Length(Subtract(carryableMirror_->GetStartPosition(), primaryStart)) < 0.001f &&
+						additionalCarryableMirrors_.size() == 1 && additionalCarryableMirrors_[0] && additionalCarryableMirrors_[0]->IsActive() &&
+						Length(Subtract(additionalCarryableMirrors_[0]->GetStartPosition(), otherStart)) < 0.001f;
+					multipleCheckpointsOk = multipleCheckpointsOk && secondRespawnOk && secondWarpBlocked && secondRestartOk;
+					lightDeath_.Reset();
+					stageLightWarning_.Reset(*player_);
+				}
+				player_->SetPosition(checkpoints_[0].position);
+				UpdateCheckpoint();
+				multipleCheckpointsOk = multipleCheckpointsOk && activeCheckpointIndex_ == 1;
+				checkpointReached_ = false;
+				activeCheckpointIndex_ = -1;
+				checkpointPosition_ = Add(checkpoints_[0].position, Vector3{ 0.0f, 0.72f, 0.0f });
+				carryableMirror_->SetStartPosition(savedPrimary);
+				checkpointMirrorPosition_ = savedPrimary;
+				for (size_t other = 0; other < savedOthers.size(); ++other) {
+					if (additionalCarryableMirrors_[other]) {
+						additionalCarryableMirrors_[other]->SetStartPosition(savedOthers[other]);
+						additionalCarryableMirrors_[other]->SetActive(savedOtherActive[other]);
+						additionalCheckpointMirrorPositions_[other] = savedOthers[other];
+					}
+				}
+			}
+			// ワープ後の停止は合計一秒間続き、時間が経った次のFrameで解除されます。
+			mirrorWarpLockRemaining_ = 1.0f;
+			const bool lockFirst = AdvanceMirrorWarpLock(0.4f);
+			const bool lockSecond = AdvanceMirrorWarpLock(0.5f);
+			const bool lockFinal = AdvanceMirrorWarpLock(0.2f);
+			const bool lockExpired = !AdvanceMirrorWarpLock(0.0f);
+			const bool lockDurationOk = lockFirst && lockSecond && lockFinal && lockExpired;
+			// JSONの並びが違っても、鏡名とevent_idで中間地点が対応し、重複は拒否します。
+			LevelLoader::LevelData mappingData{};
+			mappingData.objects.resize(5);
+			mappingData.objects[0].objectType = "CHECKPOINT";
+			mappingData.objects[1].objectType = "CARRYABLE_MIRROR";
+			mappingData.objects[1].name = "FirstMirror";
+			mappingData.objects[2].objectType = "CARRYABLE_MIRROR";
+			mappingData.objects[2].name = "SecondMirror";
+			mappingData.objects[3].objectType = "CHECKPOINT_MIRROR";
+			mappingData.objects[3].eventId = "SecondMirror";
+			mappingData.objects[4].objectType = "CHECKPOINT_MIRROR";
+			mappingData.objects[4].eventId = "FirstMirror";
+			StageMapObjectIndex mappingIndex;
+			mappingIndex.Build(mappingData);
+			std::vector<size_t> checkpointIndices;
+			const bool mappingOrdered = mappingIndex.GetCheckpointMirrorIndices(checkpointIndices) &&
+				checkpointIndices.size() == 2 && checkpointIndices[0] == 1 && checkpointIndices[1] == 0;
+			mappingData.objects[4].eventId = "SecondMirror";
+			const bool duplicateMappingRejected = !mappingIndex.GetCheckpointMirrorIndices(checkpointIndices);
+			// 二枚目を検証用に作り、最後に置いた鏡を選んで横向きならワープを拒否します。
+			bool multipleMirrorsOk = false;
+			const Vector3 secondStart{ start.x + 6.0f, start.y, start.z };
+			auto secondMirror = StageMirrorFactory::CreateCarryableMirror(
+				object3dCommon_, "debug/plane.obj", secondStart, 3.6f, 3.6f);
+			if (secondMirror) {
+				secondMirror->SetCarried(true);
+				secondMirror->SetCarried(false);
+				lastDroppedMirror_ = secondMirror.get();
+				player_->SetPosition(farPosition);
+				const bool warpedToSecond = TryWarpToMirror() &&
+					secondMirror->CanBePickedUp(player_->GetPosition()) && mirrorWarpLockRemaining_ == 1.0f;
+				secondMirror->SetCarried(true);
+				secondMirror->Update(0.05f, secondStart, 0.0f, false, false, 0.0f, true);
+				secondMirror->Update(0.05f, secondStart, 0.0f, false, false, 0.0f, false);
+				secondMirror->Update(0.01f, secondStart, 0.0f, true);
+				player_->SetPosition(farPosition);
+				const bool horizontalRejected = secondMirror->IsPlacedHorizontally() && !TryWarpToMirror() &&
+					Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f;
+				UpdateMirrorInteraction(true, true, 1.1f);
+				stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
+				const bool horizontalShowsNoE = stagePauseOverlay_->IsNoWarpPromptVisible();
+				UpdateMirrorInteraction(false, false, 0.0f);
+				stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+				multipleMirrorsOk = warpedToSecond && horizontalRejected && horizontalShowsNoE;
+				// 二枚を中間地点へ移した後、選択しても各鏡固有の位置と向きが混ざらないことを確認します。
+				if (hasCheckpoint_ && additionalCarryableMirrors_.empty()) {
+					const Vector3 firstCheckpoint = checkpointMirrorPosition_;
+					const Vector3 secondCheckpoint{ firstCheckpoint.x + 6.0f, firstCheckpoint.y, firstCheckpoint.z };
+					CarryableMirror* second = secondMirror.get();
+					additionalCarryableMirrors_.push_back(std::move(secondMirror));
+					additionalCarryableMirrorNames_.push_back("SmokeSecondMirror");
+					additionalCheckpointMirrorPositions_.push_back(secondCheckpoint);
+					checkpoints_[0].mirrorNames.push_back("SmokeSecondMirror");
+					checkpoints_[0].mirrorPositions.push_back(secondCheckpoint);
+					checkpointReached_ = false;
+					player_->SetPosition(checkpointPosition_);
+					UpdateCheckpoint();
+					const bool distinctStarts =
+						Length(Subtract(carryableMirror_->GetStartPosition(), firstCheckpoint)) < 0.001f &&
+						Length(Subtract(second->GetStartPosition(), secondCheckpoint)) < 0.001f && !second->IsPlacedHorizontally();
+					player_->SetPosition(secondCheckpoint);
+					SelectCarryableMirrorForInteraction();
+					const bool selectedSecond = carryableMirror_.get() == second &&
+						Length(Subtract(checkpointMirrorPosition_, secondCheckpoint)) < 0.001f;
+					player_->SetPosition(firstCheckpoint);
+					SelectCarryableMirrorForInteraction();
+					const bool restoredFirst = carryableMirror_.get() != second &&
+						Length(Subtract(checkpointMirrorPosition_, firstCheckpoint)) < 0.001f;
+					// 二枚を別々に置き、それぞれの初期地点のEが対応する一枚だけを戻すか確認します。
+					CarryableMirror* first = carryableMirror_.get();
+					first->SetCarried(true);
+					first->SetCarried(false);
+					first->SetDroppedPosition({ firstCheckpoint.x, firstCheckpoint.y, firstCheckpoint.z + 8.0f });
+					second->SetCarried(true);
+					second->SetCarried(false);
+					const Vector3 secondDropped{ secondCheckpoint.x, secondCheckpoint.y, secondCheckpoint.z + 8.0f };
+					second->SetDroppedPosition(secondDropped);
+					lastDroppedMirror_ = second;
+					player_->SetPosition(firstCheckpoint);
+					SelectCarryableMirrorForInteraction();
+					const bool firstRecallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
+					UpdateMirrorInteraction(false, false, 0.0f);
+					const bool firstRecalled = firstRecallConsumed &&
+						Length(Subtract(first->GetMirror().GetCenter(), firstCheckpoint)) < 0.001f &&
+						Length(Subtract(second->GetMirror().GetCenter(), secondDropped)) < 0.001f && lastDroppedMirror_ == second;
+					player_->SetPosition(secondCheckpoint);
+					SelectCarryableMirrorForInteraction();
+					const bool secondRecallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
+					UpdateMirrorInteraction(false, false, 0.0f);
+					const bool secondRecalled = secondRecallConsumed &&
+						Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f &&
+						Length(Subtract(first->GetMirror().GetCenter(), firstCheckpoint)) < 0.001f && lastDroppedMirror_ == second;
+					// 二枚→一枚→二枚の順で、所持する鏡と各復帰先が重複しないことを確認します。
+					const size_t originalCheckpointCount = checkpoints_.size();
+					CheckpointPlacement one = checkpoints_[0];
+					one.position.x += 100.0f;
+					one.mirrorNames.pop_back();
+					one.mirrorPositions.pop_back();
+					one.mirrorPositions[0].x += 100.0f;
+					CheckpointPlacement two = checkpoints_[0];
+					two.position.x += 200.0f;
+					for (auto& position : two.mirrorPositions) { position.x += 200.0f; }
+					checkpoints_.push_back(one);
+					checkpoints_.push_back(two);
+					activeCheckpointIndex_ = static_cast<int>(originalCheckpointCount) - 1;
+					checkpointReached_ = true;
+					second->SetCarried(true);
+					player_->SetPosition(one.position);
+					UpdateCheckpoint();
+					const bool switchedToFirst = carryableMirror_.get() == first && first->IsCarried() &&
+						!second->IsCarried() && Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f &&
+						Length(Subtract(first->GetStartPosition(), one.mirrorPositions[0])) < 0.001f;
+					player_->SetPosition(two.position);
+					UpdateCheckpoint();
+					const bool bothRelocated = carryableMirror_.get() == first && first->IsCarried() &&
+						Length(Subtract(first->GetStartPosition(), two.mirrorPositions[0])) < 0.001f &&
+						Length(Subtract(second->GetStartPosition(), two.mirrorPositions[1])) < 0.001f &&
+						Length(Subtract(second->GetMirror().GetCenter(), two.mirrorPositions[1])) < 0.001f;
+					checkpoints_.resize(originalCheckpointCount);
+					first->SetCarried(false);
+					multipleMirrorsOk = multipleMirrorsOk && distinctStarts && selectedSecond && restoredFirst &&
+						firstRecalled && secondRecalled && switchedToFirst && bothRelocated;
+					// 失敗時も検証用の鏡だけを破棄できるよう、本来の所有を復元します。
+					if (carryableMirror_.get() == second) {
+						std::swap(carryableMirror_, additionalCarryableMirrors_.back());
+						std::swap(carryableMirrorName_, additionalCarryableMirrorNames_.back());
+						std::swap(checkpointMirrorPosition_, additionalCheckpointMirrorPositions_.back());
+					}
+					checkpointReached_ = false;
+					carryableMirror_->SetStartPosition(start);
+					lastDroppedMirror_ = nullptr;
+					checkpoints_[0].mirrorNames.pop_back();
+					checkpoints_[0].mirrorPositions.pop_back();
+					additionalCarryableMirrors_.pop_back();
+					additionalCarryableMirrorNames_.pop_back();
+					additionalCheckpointMirrorPositions_.pop_back();
+				}
+			}
+			// 実JSONに複数ある場合も、追加の鏡を選んで元の所有順へ戻せることを確認します。
+			bool loadedMirrorSelectionOk = true;
+			if (!additionalCarryableMirrors_.empty() && additionalCarryableMirrors_[0]) {
+				CarryableMirror* first = carryableMirror_.get();
+				CarryableMirror* other = additionalCarryableMirrors_[0].get();
+				const Vector3 otherPosition = other->GetMirror().GetCenter();
+				if (other->IsActive() && !first->CanBePickedUp(otherPosition)) {
+					player_->SetPosition(otherPosition);
+					SelectCarryableMirrorForInteraction();
+					loadedMirrorSelectionOk = carryableMirror_.get() == other;
+					if (carryableMirror_.get() == other) {
+						std::swap(carryableMirror_, additionalCarryableMirrors_[0]);
+						std::swap(carryableMirrorName_, additionalCarryableMirrorNames_[0]);
+						if (!additionalCheckpointMirrorPositions_.empty()) {
+							std::swap(checkpointMirrorPosition_, additionalCheckpointMirrorPositions_[0]);
+						}
+					}
+				}
+			}
+			// 中間地点より前のやり直しは、HPを保ってStage最初のPlayer・鏡の位置へ戻します。
+			checkpointReached_ = false;
+			activeCheckpointIndex_ = -1;
+			lightDeath_.Reset();
+			lightDeath_.Begin(*player_, stageLightWarning_);
+			carryableMirror_->SetCarried(true);
+			const bool restartFromBeginning = RestartFromCheckpoint() &&
+				lightDeath_.GetRemainingHp() == 2 && !lightDeath_.IsPlaying() && !checkpointReached_ &&
+				Length(Subtract(player_->GetPosition(), GetStagePlayerStartPosition())) < 0.001f &&
+				Length(Subtract(carryableMirror_->GetMirror().GetCenter(), start)) < 0.001f &&
+				!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
+			lightDeath_.Reset();
+			stageLightWarning_.Reset(*player_);
+			// 実StageのJSONを一時編集し、追加・連動削除と鏡の同一性を確認して元へ戻します。
+			bool editorGroupsOk = true;
+			LevelLoader::LevelData* editData = stageMapRepository_.EditLevelData();
+			if (editData && additionalCarryableMirrors_.empty() && hasCheckpoint_) {
+				const auto originalObjects = editData->objects;
+				CarryableMirror* originalMirror = carryableMirror_.get();
+				originalMirror->SetCarried(true);
+				int selectedObject = 0;
+				std::string editStatus;
+				StageLevelEditor editor;
+				StageLevelEditor::Context editContext{};
+				editContext.levelData = editData;
+				editContext.playerPosition = GetStagePlayerStartPosition();
+				editContext.selectedObjectIndex = &selectedObject;
+				editContext.applyLevelData = [this](bool rebuild) { return ApplyStageMapData(rebuild); };
+				editContext.setStatus = [&editStatus](const std::string& status) { editStatus = status; };
+				// 固定Lightの追加・Runtime反映・削除を、元の配置を戻せる一時データで確認します。
+				const size_t staticLightCount = hazardLights_.GetStaticLightSources().size();
+				const bool addedStaticLight = editor.AddStaticLight(editContext) && selectedObject >= 0 &&
+					editData->objects[selectedObject].objectType == "STATIC_LIGHT" &&
+					editData->objects[selectedObject].controlPoints.size() == 1 &&
+					hazardLights_.GetStaticLightSources().size() == staticLightCount + 1;
+				const bool removedStaticLight = addedStaticLight && editor.RemoveSelectedObject(editContext) &&
+					selectedObject == -1 && hazardLights_.GetStaticLightSources().size() == staticLightCount;
+				// 四種類を旧JSONから追加し、適用後の削除と元の設定への復元まで確認します。
+				bool movingLightEditorOk = true;
+				const char* movingTypes[] = { "CEILING_SWEEP_LIGHT", "HORIZONTAL_MOVE_LIGHT", "BOTTOM_PULSE_LIGHT", "ORBIT_LIGHT" };
+				for (int kind = 1; kind <= 4 && movingLightEditorOk; ++kind) {
+					movingLightEditorOk = editor.AddMovingLight(editContext, kind) && selectedObject >= 0 &&
+						editData->objects[selectedObject].objectType == movingTypes[kind - 1];
+				}
+				movingLightEditorOk = movingLightEditorOk && editor.RemoveSelectedObject(editContext);
+				editData->objects = originalObjects;
+				selectedObject = -1;
+				movingLightEditorOk = ApplyStageMapData(true) && movingLightEditorOk;
+				const bool addedMirror = editor.AddCarryMirrorTwo(editContext) &&
+					carryableMirror_.get() == originalMirror && originalMirror->IsCarried() &&
+					additionalCarryableMirrors_.size() == 1;
+				const std::string secondName = addedMirror ? additionalCarryableMirrorNames_.front() : std::string{};
+				const bool addedCheckpoint = addedMirror && editor.AddCheckpoint(editContext, 2);
+				// 二枚用の後にも一枚用の中間地点を追加できます。
+				const bool addedOneAfterTwo = addedCheckpoint && editor.AddCheckpoint(editContext, 1);
+				// 各地点のBだけを変更し、前後の地点と必須のAを消さないことを確認します。
+				std::vector<std::string> checkpointNames;
+				for (const auto& object : editData->objects) {
+					if (object.objectType == "CHECKPOINT") { checkpointNames.push_back(object.name); }
+				}
+				// 新しい地点にはAが必ず近くに作られ、地点移動時は所属する位置だけ同じ距離を移します。
+				bool createdPositionsCorrect = checkpointNames.size() == 3;
+				bool groupMoveCorrect = checkpointNames.size() == 3;
+				if (checkpointNames.size() == 3) {
+					for (size_t point = 1; point <= 2; ++point) {
+						const LevelLoader::ObjectData* checkpoint = nullptr;
+						for (const auto& object : editData->objects) {
+							if (object.objectType == "CHECKPOINT" && object.name == checkpointNames[point]) { checkpoint = &object; break; }
+						}
+						bool foundA = false;
+						if (checkpoint) {
+							for (const auto& object : editData->objects) {
+								if (object.objectType == "CHECKPOINT_MIRROR" && object.checkpointId == checkpoint->name && object.eventId == carryableMirrorName_) {
+									const Vector3 expected = Add(checkpoint->translation, Vector3{ -2.5f, 1.1f, 0.0f });
+									foundA = Length(Subtract(object.translation, expected)) < 0.001f;
+								}
+							}
+						}
+						createdPositionsCorrect = createdPositionsCorrect && foundA;
+					}
+					LevelLoader::LevelData moved = *editData;
+					const Vector3 delta{ 4.0f, 0.5f, -3.0f };
+					StageLevelEditor::MoveCheckpointMirrorPositions(moved, checkpointNames[1], delta);
+					int movedCount = 0;
+					for (size_t index = 0; index < moved.objects.size(); ++index) {
+						const auto& before = editData->objects[index];
+						const bool shouldMove = before.objectType == "CHECKPOINT_MIRROR" && before.checkpointId == checkpointNames[1];
+						const Vector3 expected = shouldMove ? Add(before.translation, delta) : before.translation;
+						if (shouldMove) { ++movedCount; }
+						groupMoveCorrect = groupMoveCorrect && Length(Subtract(moved.objects[index].translation, expected)) < 0.001f;
+					}
+					groupMoveCorrect = groupMoveCorrect && movedCount == 2;
+				}
+				const auto findCheckpoint = [&](size_t order) {
+					if (order >= checkpointNames.size()) { return -1; }
+					for (size_t index = 0; index < editData->objects.size(); ++index) {
+						if (editData->objects[index].objectType == "CHECKPOINT" && editData->objects[index].name == checkpointNames[order]) { return static_cast<int>(index); }
+					}
+					return -1;
+				};
+				const auto hasMirrorAt = [&](size_t order, const std::string& mirrorName) {
+					if (order >= checkpointNames.size()) { return false; }
+					return std::any_of(editData->objects.begin(), editData->objects.end(), [&](const auto& object) {
+						return object.objectType == "CHECKPOINT_MIRROR" && object.checkpointId == checkpointNames[order] && object.eventId == mirrorName;
+					});
+				};
+				const auto changePoint = [&](size_t order, bool enabled) {
+					selectedObject = findCheckpoint(order);
+					return selectedObject >= 0 && editor.SetCheckpointMirrorTwo(editContext, enabled);
+				};
+				const std::string firstName = originalMirror ? carryableMirrorName_ : std::string{};
+				const bool addedEarlier = addedOneAfterTwo && checkpointNames.size() == 3 && changePoint(0, true) && changePoint(2, true);
+				const bool removedFirstOnly = addedEarlier && changePoint(0, false) && !hasMirrorAt(0, secondName) && hasMirrorAt(1, secondName) && hasMirrorAt(2, secondName);
+				const bool removedMiddleOnly = removedFirstOnly && changePoint(0, true) && changePoint(1, false) && hasMirrorAt(0, secondName) && !hasMirrorAt(1, secondName) && hasMirrorAt(2, secondName);
+				// 二枚→一枚→二枚の間が空いた構成でも、前後のBを個別に変更できます。
+				const bool removedFirstWithGap = removedMiddleOnly && changePoint(0, false) && !hasMirrorAt(0, secondName) && !hasMirrorAt(1, secondName) && hasMirrorAt(2, secondName);
+				const bool removedLastWithGap = removedFirstWithGap && changePoint(0, true) && changePoint(2, false) && hasMirrorAt(0, secondName) && !hasMirrorAt(1, secondName) && !hasMirrorAt(2, secondName);
+				const bool removedLastOnly = removedLastWithGap && changePoint(2, true) && changePoint(1, true) && changePoint(2, false) && hasMirrorAt(0, secondName) && hasMirrorAt(1, secondName) && !hasMirrorAt(2, secondName);
+				const bool firstMirrorsKept = hasMirrorAt(0, firstName) && hasMirrorAt(1, firstName) && hasMirrorAt(2, firstName);
+				const bool removedEarlier = removedLastOnly && firstMirrorsKept && changePoint(0, false);
+				int mirrorIndex = -1;
+				for (size_t index = 0; index < editData->objects.size(); ++index) {
+					if (editData->objects[index].objectType == "CARRYABLE_MIRROR" &&
+						editData->objects[index].name == secondName) { mirrorIndex = static_cast<int>(index); }
+				}
+				// ボタンの操作は選択中オブジェクトに依存せず、鏡２の開始配置だけを外します。
+				selectedObject = 0;
+				const bool removedMirror = removedEarlier && mirrorIndex >= 0 &&
+					editor.RemoveCarryMirrorTwo(editContext) && carryableMirror_.get() == originalMirror &&
+					originalMirror->IsCarried() && additionalCarryableMirrors_.size() == 1 &&
+					!additionalCarryableMirrors_[0]->IsActive() &&
+					!additionalCarryableMirrors_[0]->GetCollider().IsEnabled() && selectedObject == -1;
+				bool keptMirrorPositions = false;
+				for (const auto& object : editData->objects) {
+					if (object.objectType == "CHECKPOINT_MIRROR" && object.eventId == secondName) {
+						keptMirrorPositions = true;
+					}
+				}
+				// 鏡の削除で添字が変わるため、二つ目の地点を名前で探し直します。
+				int checkpointIndex = -1;
+				int checkpointCount = 0;
+				for (size_t index = 0; index < editData->objects.size(); ++index) {
+					if (editData->objects[index].objectType == "CHECKPOINT" && ++checkpointCount == 2) {
+						checkpointIndex = static_cast<int>(index);
+					}
+				}
+				selectedObject = checkpointIndex;
+				const bool removedCheckpoint = removedMirror && keptMirrorPositions && checkpointIndex >= 0 &&
+					editor.RemoveSelectedObject(editContext) && selectedObject == -1;
+				// 鏡２が操作対象でも、削除後は残る鏡１へ安全に切り替えます。
+				bool removedActiveMirror = false;
+				if (removedCheckpoint && editor.AddCarryMirrorTwo(editContext) && additionalCarryableMirrors_.size() == 1) {
+					originalMirror->SetCarried(false);
+					std::swap(carryableMirror_, additionalCarryableMirrors_[0]);
+					std::swap(carryableMirrorName_, additionalCarryableMirrorNames_[0]);
+					if (!additionalCheckpointMirrorPositions_.empty()) {
+						std::swap(checkpointMirrorPosition_, additionalCheckpointMirrorPositions_[0]);
+					}
+					lastDroppedMirror_ = carryableMirror_.get();
+					const std::string activeName = carryableMirrorName_;
+					int activeIndex = -1;
+					for (size_t index = 0; index < editData->objects.size(); ++index) {
+						if (editData->objects[index].objectType == "CARRYABLE_MIRROR" &&
+							editData->objects[index].name == activeName) { activeIndex = static_cast<int>(index); }
+					}
+					selectedObject = activeIndex;
+					removedActiveMirror = activeIndex >= 0 && editor.RemoveSelectedObject(editContext) &&
+						carryableMirror_.get() == originalMirror && additionalCarryableMirrors_.empty() &&
+						lastDroppedMirror_ == nullptr;
+				}
+				// 通常モデルの削除でも選択が解除されることを確認します。
+				const bool removedOrdinaryModel = editor.AddSphere(editContext) &&
+					selectedObject >= 0 && editor.RemoveSelectedObject(editContext) && selectedObject == -1;
+				editorGroupsOk = removedStaticLight && movingLightEditorOk && removedOrdinaryModel && createdPositionsCorrect && groupMoveCorrect && addedMirror && addedCheckpoint && addedOneAfterTwo && addedEarlier &&
+					removedEarlier && removedMirror && keptMirrorPositions && removedCheckpoint && removedActiveMirror;
+				editData->objects = originalObjects;
+				editorGroupsOk = ApplyStageMapData(true) && editorGroupsOk;
+				// 鏡２がない状態から二枚用の地点を増やしても、鏡と復帰先を一緒に作ります。
+				const bool autoAddedCheckpoint = editor.AddCheckpoint(editContext, 2) &&
+					additionalCarryableMirrors_.size() == 1;
+				editData->objects = originalObjects;
+				const bool restoredAfterAdd = ApplyStageMapData(true);
+				selectedObject = 0;
+				// 既存地点を二枚用に変える場合も、必要な鏡２を同時に作ります。
+				const bool autoChangedExisting = restoredAfterAdd && editor.SetCheckpointMirrorTwo(editContext, true) &&
+					additionalCarryableMirrors_.size() == 1;
+				const bool changedBack = autoChangedExisting && editor.SetCheckpointMirrorTwo(editContext, false);
+				editData->objects = originalObjects;
+				editorGroupsOk = ApplyStageMapData(true) && editorGroupsOk && autoAddedCheckpoint && changedBack;
+				if (carryableMirror_) { carryableMirror_->SetCarried(false); }
+				if (!editorGroupsOk) { Logger::Log("Checkpoint editor group smoke failed: " + editStatus); }
+			}
+			// 未保存で増やした中間地点が再読込で消えても、保存済みの直前の地点へ戻します。
+			bool unsavedCheckpointOk = true;
+			if (checkpoints_.size() <= 1 && additionalCarryableMirrors_.empty()) {
+				const bool hasSavedCheckpoint = !checkpoints_.empty();
+				checkpointReached_ = false;
+				activeCheckpointIndex_ = -1;
+				if (hasSavedCheckpoint) {
+					player_->SetPosition(checkpoints_[0].position);
+					UpdateCheckpoint();
+				}
+				const Vector3 savedCheckpoint = hasSavedCheckpoint ? checkpointPosition_ : GetStagePlayerStartPosition();
+				const Vector3 savedMirrorStart = carryableMirror_->GetStartPosition();
+				LevelLoader::LevelData* data = stageMapRepository_.EditLevelData();
+				StageLevelEditor editor;
+				StageLevelEditor::Context context{};
+				int selected = 0;
+				context.levelData = data;
+				context.playerPosition = Add(savedCheckpoint, Vector3{ 100.0f, 0.0f, 0.0f });
+				context.selectedObjectIndex = &selected;
+				context.applyLevelData = [this](bool rebuild) { return ApplyStageMapData(rebuild); };
+				const size_t unsavedIndex = hasSavedCheckpoint ? 1 : 0;
+				const bool added = editor.AddCheckpoint(context, 1) && checkpoints_.size() == unsavedIndex + 1;
+				if (added) {
+					player_->SetPosition(checkpoints_[unsavedIndex].position);
+					UpdateCheckpoint();
+					unsavedCheckpointOk = activeCheckpointIndex_ == static_cast<int>(unsavedIndex) && RestartFromCheckpoint() &&
+						checkpointReached_ == hasSavedCheckpoint && activeCheckpointIndex_ == (hasSavedCheckpoint ? 0 : -1) &&
+						checkpoints_.size() == unsavedIndex &&
+						Length(Subtract(player_->GetPosition(), savedCheckpoint)) < 0.001f &&
+						Length(Subtract(carryableMirror_->GetStartPosition(), savedMirrorStart)) < 0.001f;
+				} else { unsavedCheckpointOk = false; }
+				if (!unsavedCheckpointOk) { Logger::Log("Unsaved checkpoint restart smoke failed."); }
+			}
+			// 未取得・現在・通過済みの選択と、３地点目への飛び越しを実際の描画対象で確認します。
+			bool checkpointVisualsOk = true;
+			if (checkpoints_.size() >= 2) {
+				std::vector<std::string> names{ checkpoints_[0].name, checkpoints_[1].name, "SmokeLaterCheckpoint" };
+				StageMapObjectIndex visualIndex;
+				if (const auto* level = stageMapRepository_.GetLevelData()) { visualIndex.Build(*level); }
+				const auto matchesState = [&](const std::string& name, int state) {
+					for (const auto& object : stageMapRuntime_.GetObjects()) {
+						if (object.sourceName == name) {
+							const auto* expected = object.checkpointVisuals[state] ? object.checkpointVisuals[state].get() : object.visual.get();
+							for (const auto* data : visualIndex.GetCheckpoints()) {
+								if (data && data->name == name) {
+									const std::string& modelName = data->checkpointModels[state].empty() ? data->fileName : data->checkpointModels[state];
+									return object.checkpointVisualState == state && expected && object.GetDisplayVisual() == expected &&
+										expected->GetModelName() == modelName;
+								}
+							}
+							return false;
+						}
+					}
+					return false;
+				};
+				stageMapRuntime_.SetCheckpointProgress(names, -1);
+				checkpointVisualsOk = matchesState(names[0], 0) && matchesState(names[1], 0);
+				stageMapRuntime_.SetCheckpointProgress(names, 0);
+				checkpointVisualsOk = checkpointVisualsOk && matchesState(names[0], 1) && matchesState(names[1], 0);
+				stageMapRuntime_.SetCheckpointProgress(names, 2);
+				checkpointVisualsOk = checkpointVisualsOk && matchesState(names[0], 2) && matchesState(names[1], 2);
+				if (checkpoints_.size() >= 3) {
+					// 実際に３番へ先に触れた後、２番へ戻っても現在地と表示を巻き戻しません。
+					const bool wasReached = checkpointReached_;
+					const int previousIndex = activeCheckpointIndex_;
+					const Vector3 previousPosition = checkpointPosition_;
+					const Vector3 previousMirror = checkpointMirrorPosition_;
+					const Vector3 previousPrimaryStart = carryableMirror_->GetStartPosition();
+					std::vector<Vector3> previousStarts;
+					std::vector<bool> previousActive;
+					for (const auto& mirror : additionalCarryableMirrors_) {
+						previousStarts.push_back(mirror ? mirror->GetStartPosition() : Vector3{});
+						previousActive.push_back(mirror && mirror->IsActive());
+					}
+					checkpointReached_ = false;
+					activeCheckpointIndex_ = -1;
+					player_->SetPosition(checkpoints_[2].position);
+					UpdateCheckpoint();
+					const bool skippedToThird = activeCheckpointIndex_ == 2;
+					names[2] = checkpoints_[2].name;
+					stageMapRuntime_.SetCheckpointProgress(names, activeCheckpointIndex_);
+					const bool secondPassed = matchesState(names[1], 2) && matchesState(names[2], 1);
+					player_->SetPosition(checkpoints_[1].position);
+					UpdateCheckpoint();
+					checkpointVisualsOk = checkpointVisualsOk && skippedToThird && secondPassed && activeCheckpointIndex_ == 2;
+					checkpointReached_ = wasReached;
+					activeCheckpointIndex_ = previousIndex;
+					checkpointPosition_ = previousPosition;
+					checkpointMirrorPosition_ = previousMirror;
+					carryableMirror_->SetStartPosition(previousPrimaryStart);
+					for (size_t index = 0; index < additionalCarryableMirrors_.size() && index < previousStarts.size(); ++index) {
+						if (additionalCarryableMirrors_[index]) {
+							additionalCarryableMirrors_[index]->SetStartPosition(previousStarts[index]);
+							additionalCarryableMirrors_[index]->SetActive(previousActive[index]);
+							if (index < additionalCheckpointMirrorPositions_.size()) { additionalCheckpointMirrorPositions_[index] = previousStarts[index]; }
+						}
+					}
+				}
+				stageMapRuntime_.SetCheckpointProgress(names, checkpointReached_ ? activeCheckpointIndex_ : -1);
+			}
+			lastDroppedMirror_ = nullptr;
+			player_->SetPosition(playerPosition);
+			mirrorWarpLockRemaining_ = 0.0f;
+			if (!unsavedCheckpointOk || !startParticleOnly || !editorGroupsOk || !restartFromBeginning || !multipleCheckpointsOk || !loadedMirrorSelectionOk || !multipleMirrorsOk || !checkpointOk) {
+				Logger::Log("Mirror recovery smoke detail: unsaved=" + std::to_string(unsavedCheckpointOk) +
+					" particle=" + std::to_string(startParticleOnly) + " editor=" + std::to_string(editorGroupsOk) +
+					" restart=" + std::to_string(restartFromBeginning) + " checkpoints=" + std::to_string(multipleCheckpointsOk) +
+					" selection=" + std::to_string(loadedMirrorSelectionOk) + " mirrors=" + std::to_string(multipleMirrorsOk) +
+					" checkpoint=" + std::to_string(checkpointOk));
+			}
+			return checkpointVisualsOk && dormantMirrorExcluded && unsavedCheckpointOk && startParticleOnly && editorGroupsOk && restartFromBeginning && multipleCheckpointsOk && loadedMirrorSelectionOk && lockDurationOk && mappingOrdered && duplicateMappingRejected && multipleMirrorsOk && checkpointOk && noWarpShown && noWarpStopped && noWarpHidden && startPromptWhenWarpAvailable && unavailableBeforePickup && pickupPrompt && noPromptWhileCarried && recallPrompt && pickupPreferred && droppedPrompt &&
+				noWarpBeforePickup && canRecall && recallConsumed && restored &&
+				waitsForHold && warped && nearMirror && onlyOnce && avoidedWall && foundSameSide && rejectsBlocked;
+		},
 	});
 }
 
-// 初期化途中でも床影とTitle・Pause案内を含む生成済みの所有物だけを安全に解放します。
+// 初期化途中でも床影とPause案内を含む生成済みの所有物だけを安全に解放します。
 void Stage::Finalize()
 {
 	isStageReady_ = false;
 	// unique_ptr がオブジェクトを自動的に解放します。
 	// SceneManager がこの関数の前に GPU の処理完了を待機します。
-	if (stageTitleOverlay_) {
-		stageTitleOverlay_->Finalize();
-	}
 	if (stagePauseOverlay_) {
 		stagePauseOverlay_->Finalize();
 	}
 	playerGlow_.reset();
 	contactShadows_.reset();
 	stageGoal_.ClearGoal();
+	// 他Sceneへ鏡の目印を持ち越さず、このStageの粒子だけを消します。
+	Engine::ParticleManager::GetInstance()->ClearParticles(kCarryMirrorParticleGroup);
+	Engine::ParticleManager::GetInstance()->ClearParticles(kSecondMirrorParticleGroup);
+
 	// StageがCameraを破棄する前に、粒子Managerが借りている参照を外します。
 	Engine::ParticleManager::GetInstance()->SetCameraManager(nullptr);
 	skyBox_.reset();
@@ -359,6 +1208,10 @@ void Stage::Finalize()
 	lightDoor_ = nullptr;
 	fixedMirrors_.clear();
 	mirrorFloor_.reset();
+	lastDroppedMirror_ = nullptr;
+	additionalCarryableMirrors_.clear();
+	additionalCarryableMirrorNames_.clear();
+	carryableMirrorName_.clear();
 	carryableMirror_.reset();
 	stageStart_.reset();
 	stageBgm_.Stop();
@@ -369,30 +1222,43 @@ void Stage::Finalize()
 // 停止へ入ったフレームと解除したフレームも、従来どおり本編更新を次フレームまで待ちます。
 bool Stage::UpdatePauseState()
 {
-	if (isTemporaryTitleActive_) {
+	// HPが0になった後はPauseやStage Selectへ抜けず、死亡演出からGame Overへ進めます。
+	if (lightDeath_.GetRemainingHp() == 0) {
 		return false;
 	}
-	const bool isGameViewActive = ImGuiManager::GetInstance()->IsGameViewActive();
 	Engine::Input* input = Engine::Input::GetInstance();
-	if (pauseState_ == PauseState::kPlaying) {
-		if (!isGameViewActive || !input->TriggerKey(DIK_TAB)) {
-			return false;
-		}
-		pauseState_ = PauseState::kPaused;
-	} else if (pauseState_ == PauseState::kPaused && isGameViewActive) {
-		if (input->TriggerKey(DIK_BACK)) {
-			if (Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT")) {
-				pauseState_ = PauseState::kLeavingToStageSelect;
-			}
-		} else if (input->TriggerAnyKeyExcept(DIK_BACK)) {
-			pauseState_ = PauseState::kPlaying;
-		}
+	StagePauseInput pauseInput{};
+	pauseInput.active = ImGuiManager::GetInstance()->IsGameViewActive();
+	pauseInput.tabPressed = input->TriggerKey(DIK_TAB);
+	if (pauseInput.active && !IsPausePlaying()) {
+		if (input->TriggerKey(DIK_W)) { pauseSelection_ = (pauseSelection_ + 2) % 3; }
+		if (input->TriggerKey(DIK_S)) { pauseSelection_ = (pauseSelection_ + 1) % 3; }
+	}
+	if (IsPausePlaying() && pauseInput.tabPressed) { pauseSelection_ = 0; }
+	if (stagePauseOverlay_) { stagePauseOverlay_->SetPauseSelection(pauseSelection_); }
+	pauseInput.selection = pauseSelection_;
+	pauseInput.confirmPressed = input->TriggerKey(DIK_SPACE);
+	pauseInput.restart = [this]() { return RestartFromCheckpoint(); };
+	pauseInput.requestStageSelect = []()
+	{
+		return Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT");
+	};
+	bool stopGameplay = false;
+	pauseState_ = &pauseState_->Update(pauseInput, stopGameplay);
+	if (!stopGameplay) {
+		return false;
 	}
 	// 停止中にもBegin/Endしたフレームだけ描画し、既存のImGui順を保ちます。
 	ImGuiManager::GetInstance()->Begin("Stage1");
 	ImGuiManager::GetInstance()->End();
 	PrepareStageRenderObjects();
 	return true;
+}
+
+// 初期化前は通常プレイ扱いとし、描画と入力案内から状態の内部型を隠します。
+bool Stage::IsPausePlaying() const
+{
+	return !pauseState_ || pauseState_->IsPlaying();
 }
 
 // PauseとEdit Viewではゲーム進行を止め、編集表示と描画準備の順番を保ちます。
@@ -402,44 +1268,31 @@ void Stage::Update()
 		return;
 	}
 	if (stagePauseOverlay_) {
+		// 消失中は接触前の数字を保ち、復帰後に残りHPを表示します。
+		if (!stagePauseOverlay_->SetRemainingHp(lightDeath_.GetDisplayedHp())) {
+			Logger::Log("Stage HP display failed: the number texture could not be updated.");
+			isStageReady_ = false;
+			PostQuitMessage(1);
+			return;
+		}
+		// 現在の復帰地点と表示を揃え、画像の切替失敗を見逃しません。
+		if (!stagePauseOverlay_->SetCheckpointReached(checkpointReached_)) {
+			Logger::Log("Stage pause display failed: retry texture could not be updated.");
+			isStageReady_ = false;
+			PostQuitMessage(1);
+			return;
+		}
+		// マウス移動だけではTab案内の待機時間をリセットしません。
+		const bool hintEnabled = ImGuiManager::GetInstance()->IsGameViewActive() &&
+			IsPausePlaying() && lightDeath_.GetRemainingHp() > 0;
 		stagePauseOverlay_->Update(
 			static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientWidth()),
-			static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight()));
+			static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight()),
+			Engine::DirectXCommon::GetInstance()->GetDeltaTime(),
+			hintEnabled && Engine::Input::GetInstance()->IsAnyInputActive(false),
+			hintEnabled);
 	}
 	if (UpdatePauseState()) {
-		return;
-	}
-	// 提出用TitleではStageの描画だけを準備し、Player・Camera追従・BGMは進めません。
-	if (isTemporaryTitleActive_) {
-		Engine::DirectXCommon* dxCommon = Engine::DirectXCommon::GetInstance();
-		const bool isGameViewActive = ImGuiManager::GetInstance()->IsGameViewActive();
-		const float deltaTime = isGameViewActive ? dxCommon->GetDeltaTime() : 0.0f;
-		stageTitleOverlay_->Update(
-			deltaTime,
-			static_cast<float>(dxCommon->GetClientWidth()),
-			static_cast<float>(dxCommon->GetClientHeight()));
-		// Edit Viewでは時刻を進めず、Pink/Yellowの危険Lightをその位置に止めます。
-		hazardLights_.Update(
-			deltaTime,
-			nullptr,
-			[this](const std::vector<LaserSegment>& sourceSegments)
-			{
-				return ReflectHazardLightSegments(sourceSegments);
-			});
-		stageLighting_.UpdateLaserSpotLights(hazardLights_);
-		const bool startRequested =
-			isGameViewActive &&
-			(Engine::Input::GetInstance()->TriggerKey(DIK_RETURN) ||
-				Engine::Input::GetInstance()->IsPadButtonPressed(0, 3));
-		if (startRequested) {
-			Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE_SELECT");
-		}
-		cameraManager_->Update();
-		UpdateReflectionCameras();
-		// DevelopmentではBegin/EndしたFrameだけGame Viewへ描画結果を渡せます。
-		ImGuiManager::GetInstance()->Begin("Stage1");
-		ImGuiManager::GetInstance()->End();
-		PrepareStageRenderObjects();
 		return;
 	}
 	// ---------- Stage1マップのホットリロード ----------
@@ -461,6 +1314,8 @@ void Stage::Update()
 	const float deltaTime = Engine::DirectXCommon::GetInstance()->GetDeltaTime();
 	bool isStageStartPlaying = false;
 	if (isGameViewActive) {
+		// ワープ後の一秒間はPlayer更新と接触判定を進めません。
+		const bool wasWarpLocked = AdvanceMirrorWarpLock(deltaTime);
 		const bool wasLightDeathPlaying = lightDeath_.IsPlaying();
 		const bool wasGoalPlaying = stageGoal_.IsPlaying();
 		if (wasLightDeathPlaying) {
@@ -469,18 +1324,33 @@ void Stage::Update()
 		if (wasGoalPlaying && player_ && cameraManager_) {
 			if (Engine::Camera* camera = cameraManager_->GetActiveCamera()) {
 				if (stageGoal_.Update(*player_, *camera, deltaTime) && !isLeavingForClear_) {
+					// クリア済みと次Stageの解放を保存し、失敗時に記録できたことにはしません。
+					if (!StageProgress::GetInstance().RecordClear(stageMapRepository_.GetStageId())) {
+						Logger::Log("Stage clear progress could not be saved; the existing progress file was kept.");
+						// このフレームも描画されるため、ImGuiのBegin/Endを対にして終了します。
+						ImGuiManager::GetInstance()->Begin("Stage1");
+						ImGuiManager::GetInstance()->End();
+						PostQuitMessage(1);
+						return;
+					}
 					// 白画面が完成した直後の次フレームへ直接予約し、共通FadeのLoadingを挟みません。
 					isLeavingForClear_ = Engine::SceneManager::GetInstance()->ChangeScene("STAGE_CLEAR");
 				}
 			}
 		}
-		isStageStartPlaying = wasLightDeathPlaying || wasGoalPlaying ? false : UpdateStagePlayer(deltaTime);
+		isStageStartPlaying = wasLightDeathPlaying || wasGoalPlaying || wasWarpLocked ? false : UpdateStagePlayer(deltaTime);
+		// 本編移動後に落下を判定し、開始演出・死亡・Goal・ワープ中の接触を避けます。
+		if (player_ && !isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasWarpLocked &&
+			!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
+			lightDeath_.BeginIfFallen(*player_, stageLightWarning_);
+		}
 		// Goalと危険Lightが同じフレームに重なる時はGoalを先に確定し、以後のPlayer接触を止めます。
-		if (!isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying) {
+		if (!isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasWarpLocked && !lightDeath_.IsPlaying()) {
+			UpdateCheckpoint();
 			UpdateGoal();
 		}
-		const bool checkPlayerCollision =
-			!wasLightDeathPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying();
+		bool checkPlayerCollision =
+			!wasWarpLocked && !wasLightDeathPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying();
 		stageBgm_.Update(deltaTime);
 		// 本編のDoor・危険Lightの結果だけを、自動確認部品へ渡します。
 		if (checkPlayerCollision) {
@@ -493,21 +1363,35 @@ void Stage::Update()
 					&lightPuzzle_,
 				},
 				deltaTime);
-			if (!fixedMirrors_.empty()) {
+			if (carryableMirror_) {
 				UpdateMirrorGameplay();
 			}
+			// ワープしたフレームからLightへの接触を無効にします。
+			checkPlayerCollision = checkPlayerCollision && mirrorWarpLockRemaining_ <= 0.0f;
 		}
-		if (!fixedMirrors_.empty()) {
-			// 危険Lightの軌道・反射・Player接触は、Stage固有ギミックへまとめて任せます。
-			hazardLights_.Update(
-				deltaTime,
-				player_ && checkPlayerCollision ? &player_->GetSphere() : nullptr,
-				[this](const std::vector<LaserSegment>& sourceSegments)
-				{
-					return ReflectHazardLightSegments(sourceSegments);
-				});
-			// 危険Lightも同じフレームにSwitchを動かせるよう、反射後にPuzzleを更新します。
-			UpdateLightPuzzle(deltaTime);
+
+		// 置かれた携帯鏡だけに目印を出し、通常の鏡操作が終わった位置から発生させます。
+		if (!isStageStartPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
+			UpdateCarryMirrorParticles(deltaTime);
+		}
+		if (!fixedMirrors_.empty() || hasExplicitMovingLights_) {
+			// Lightの反射結果を同じフレームでSwitchへ渡せるよう、この順番で更新します。
+			StageGimmickContext gimmickContext{};
+			gimmickContext.deltaTime = deltaTime;
+			gimmickContext.playerSphere = player_ && checkPlayerCollision ? &player_->GetSphere() : nullptr;
+			gimmickContext.reflectSegments = [this](const std::vector<LaserSegment>& sourceSegments)
+			{
+				return ReflectHazardLightSegments(sourceSegments);
+			};
+			gimmickContext.hazardLights = &hazardLights_;
+			gimmickContext.puzzleMirror = GetPuzzleMirror();
+			gimmickContext.chargeSwitch = chargeSwitch_;
+			gimmickContext.doorSwitch = doorSwitch_;
+			gimmickContext.lightDoor = lightDoor_;
+			for (StageGimmick* gimmick : { static_cast<StageGimmick*>(&hazardLights_),
+				static_cast<StageGimmick*>(&lightPuzzle_) }) {
+				gimmick->UpdateGimmick(gimmickContext);
+			}
 			// 見た目だけの線ではなく、反射後の経路も周囲を照らすSpotLightへ反映します。
 			stageLighting_.UpdateLaserSpotLights(hazardLights_, &goalLight);
 			// 接触判定より先に警告の方向と範囲を更新し、死亡演出へそのまま引き継ぎます。
@@ -521,12 +1405,37 @@ void Stage::Update()
 				}
 			}
 		} else {
-			// 設計開始時のStageでは前StageのLaser光だけを残さず、共通の床と配置物を表示します。
+			// 固定鏡がなくてもJSONの固定Lightを更新し、旧Stageの動くLightは表示しません。
+			hazardLights_.UpdateStaticOnly(player_ && checkPlayerCollision ? &player_->GetSphere() : nullptr,
+				[this](const std::vector<LaserSegment>& sourceSegments)
+				{
+					return ReflectHazardLightSegments(sourceSegments);
+				});
 			stageLighting_.UpdateLaserSpotLights(hazardLights_, &goalLight);
+			if (player_ && checkPlayerCollision) {
+				stageLightWarning_.Update(*player_, hazardLights_, deltaTime);
+				if (!isStageStartPlaying && hazardLights_.IsPlayerHit()) {
+					lightDeath_.Begin(*player_, stageLightWarning_);
+				}
+			}
 		}
 	} else {
-		// Edit ViewではCollider表示だけを現在の配置へ同期し、Player入力や演出は進めません。
+		// Edit Viewでは時間や接触判定を進めず、配置変更後の光と反射を表示へ反映します。
 		UpdateStagePlayer(0.0f);
+		if (!fixedMirrors_.empty() || hasExplicitMovingLights_) {
+			hazardLights_.Update(0.0f, nullptr, [this](const std::vector<LaserSegment>& sourceSegments)
+			{
+				return ReflectHazardLightSegments(sourceSegments);
+			});
+			stageLighting_.UpdateLaserSpotLights(hazardLights_, &goalLight);
+		} else {
+			// 鏡がない編集Stageでも、追加した固定Lightの位置をその場で確認できます。
+			hazardLights_.UpdateStaticOnly(nullptr, [this](const std::vector<LaserSegment>& sourceSegments)
+			{
+				return ReflectHazardLightSegments(sourceSegments);
+			});
+			stageLighting_.UpdateLaserSpotLights(hazardLights_, &goalLight);
+		}
 	}
 
 	// ---------- カメラとデバッグ UI の更新 ----------
@@ -563,6 +1472,35 @@ void Stage::Update()
 // Sceneは表示条件と所有対象だけを渡し、鏡のE案内を含む描画準備はStageRenderContextへ任せます。
 void Stage::PrepareStageRenderObjects()
 {
+	// 最後に到達した地点を基準にし、飛ばした地点も通過済みの見た目へ切り替えます。
+	std::vector<std::string> checkpointNames;
+	checkpointNames.reserve(checkpoints_.size());
+	for (const auto& checkpoint : checkpoints_) { checkpointNames.push_back(checkpoint.name); }
+	stageMapRuntime_.SetCheckpointProgress(checkpointNames, checkpointReached_ ? activeCheckpointIndex_ : -1);
+	// 鏡の現在地を優先し、近くにない場合は呼び戻せる初期地点を一つだけ案内します。
+	CarryableMirror* promptMirror = carryableMirror_.get();
+	if (player_ && carryableMirror_ && !carryableMirror_->IsCarried() &&
+		!carryableMirror_->CanBePickedUp(player_->GetPosition())) {
+		promptMirror = nullptr;
+		for (const auto& mirror : additionalCarryableMirrors_) {
+			if (mirror && mirror->CanBePickedUp(player_->GetPosition())) {
+				promptMirror = mirror.get();
+				break;
+			}
+		}
+		if (!promptMirror && carryableMirror_->CanReturnToStart(player_->GetPosition())) {
+			promptMirror = carryableMirror_.get();
+		}
+		if (!promptMirror) {
+			for (const auto& mirror : additionalCarryableMirrors_) {
+				if (mirror && mirror->CanReturnToStart(player_->GetPosition())) {
+					promptMirror = mirror.get();
+					break;
+				}
+			}
+		}
+		if (!promptMirror) { promptMirror = lastDroppedMirror_ ? lastDroppedMirror_ : carryableMirror_.get(); }
+	}
 	StageRenderContext::Context renderContext{
 		cameraManager_ ? cameraManager_->GetActiveCamera() : nullptr,
 		stageLighting_,
@@ -574,11 +1512,15 @@ void Stage::PrepareStageRenderObjects()
 		player_.get(),
 		*skyBox_,
 		stagePauseOverlay_.get(),
-		!isTemporaryTitleActive_ && pauseState_ == PauseState::kPlaying &&
+		IsPausePlaying() &&
 		!lightDeath_.IsPlaying() && (!stageStart_ || !stageStart_->IsPlaying()) &&
 		ImGuiManager::GetInstance()->IsGameViewActive(),
-		!isTemporaryTitleActive_ && pauseState_ == PauseState::kPlaying && stageGoal_.IsPlaying() &&
+		IsPausePlaying() && stageGoal_.IsPlaying() &&
 		ImGuiManager::GetInstance()->IsGameViewActive() };
+	renderContext.additionalCarryableMirrors = &additionalCarryableMirrors_;
+	renderContext.promptMirror = promptMirror;
+	renderContext.updateMirrorParticles = IsPausePlaying() &&
+		ImGuiManager::GetInstance()->IsGameViewActive();
 	StageRenderContext::Prepare(renderContext);
 }
 
@@ -598,7 +1540,8 @@ void Stage::Draw()
 	reflectionContext.stageMapRuntime = &stageMapRuntime_;
 	reflectionContext.fixedMirrors = &fixedMirrors_;
 	reflectionContext.mirrorFloor = fixedMirrors_.empty() ? nullptr : mirrorFloor_.get();
-	reflectionContext.carryableMirror = fixedMirrors_.empty() ? nullptr : carryableMirror_.get();
+	reflectionContext.carryableMirror = carryableMirror_.get();
+	reflectionContext.additionalCarryableMirrors = &additionalCarryableMirrors_;
 	reflectionContext.player = player_.get();
 	reflectionContext.lightPuzzle = &lightPuzzle_;
 	reflectionContext.hazardLights = &hazardLights_;
@@ -616,10 +1559,11 @@ void Stage::Draw()
 	sceneRendererContext.stageMapRuntime = &stageMapRuntime_;
 	sceneRendererContext.fixedMirrors = &fixedMirrors_;
 	sceneRendererContext.mirrorFloor = fixedMirrors_.empty() ? nullptr : mirrorFloor_.get();
-	sceneRendererContext.carryableMirror = fixedMirrors_.empty() ? nullptr : carryableMirror_.get();
+	sceneRendererContext.carryableMirror = carryableMirror_.get();
+	sceneRendererContext.additionalCarryableMirrors = &additionalCarryableMirrors_;
 	sceneRendererContext.player = player_.get();
-	// 仮Titleは従来の景色を保ち、本編Stageの床にだけ接地位置の影を足します。
-	sceneRendererContext.contactShadows = isTemporaryTitleActive_ ? nullptr : contactShadows_.get();
+	// Playerの接地位置に床影を描きます。
+	sceneRendererContext.contactShadows = contactShadows_.get();
 	// Player周囲の光は描画時の現在位置だけを読み、死亡・Goal中には表示しません。
 	sceneRendererContext.playerGlow =
 		ImGuiManager::GetInstance()->IsGameViewActive() &&
@@ -640,15 +1584,13 @@ void Stage::Draw()
 	sceneRendererContext.lighting = &stageLighting_;
 	sceneRendererContext.lightPuzzle = &lightPuzzle_;
 	sceneRendererContext.hazardLights = &hazardLights_;
-	sceneRendererContext.goal = isTemporaryTitleActive_ ? nullptr : &stageGoal_;
+	sceneRendererContext.goal = &stageGoal_;
+	sceneRendererContext.drawParticles = true;
 	StageSceneRenderer::Draw(sceneRendererContext);
-	if (isTemporaryTitleActive_) {
-		// 3Dの後に透過Spriteを重ね、指定したStage1の景色を隠さずにTitleを見せます。
-		SceneRenderPipeline::DrawSprites(
-			Engine::SpriteCommon::GetInstance(), stageTitleOverlay_->GetSprites());
-	}
 	if (stagePauseOverlay_) {
-		// Tabは本編とPauseの両方で表示し、停止時だけ二枚の案内を追加します。
+		// HPはScene切替まで表示し、Tab案内は無操作時の透明度で右上へ重ねます。
+		SceneRenderPipeline::DrawSprites(
+			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetHpSprites());
 		SceneRenderPipeline::DrawSprites(
 			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetTabSprites());
 		if (stagePauseOverlay_->IsPickupPromptVisible()) {
@@ -656,7 +1598,12 @@ void Stage::Draw()
 			SceneRenderPipeline::DrawSprites(
 				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetPickupSprites());
 		}
-		if (pauseState_ != PauseState::kPlaying) {
+		if (stagePauseOverlay_->IsNoWarpPromptVisible() && IsPausePlaying()) {
+			// 失敗案内は3Dの後に重ね、振動が終わったら自動で消します。
+			SceneRenderPipeline::DrawSprites(
+				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetNoWarpSprites());
+		}
+		if (!IsPausePlaying()) {
 			SceneRenderPipeline::DrawSprites(
 				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetPauseSprites());
 		}
@@ -685,10 +1632,11 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 	collisionWorld_.Rebuild({
 		floor_,
 		&fixedMirrors_,
-		fixedMirrors_.empty() ? nullptr : carryableMirror_.get(),
+		carryableMirror_.get(),
 		fixedMirrors_.empty() ? nullptr : &lightPuzzle_,
 		&stageMapRuntime_,
 		!fixedMirrors_.empty() && lightDoor_ != nullptr,
+		&additionalCarryableMirrors_,
 	});
 	const bool isGameViewActive = ImGuiManager::GetInstance()->IsGameViewActive();
 	const bool isStageStartPlaying =
@@ -721,7 +1669,7 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 
 	// Mouse左右クリックで携帯Mirrorを構えている間は、Playerの移動・Jumpを弱めます。
 	const bool isMirrorGuarding =
-		!fixedMirrors_.empty() && carryableMirror_ &&
+		carryableMirror_ &&
 		carryableMirror_->IsCarried() &&
 		(Engine::Input::GetInstance()->IsMouseButtonPressed(0) ||
 			Engine::Input::GetInstance()->IsMouseButtonPressed(1));
@@ -740,6 +1688,105 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 	return false;
 }
 
+// 各鏡の現在の初期地点だけを少ない粒子で知らせ、鏡２は輪で区別します。
+void Stage::UpdateCarryMirrorParticles(float deltaTime)
+{
+	constexpr float kInterval = 0.20f;
+	constexpr unsigned int kWidthSteps = 7;
+	mirrorParticleTimer_ += (std::max)(deltaTime, 0.0f);
+	if (mirrorParticleTimer_ < kInterval) { return; }
+	mirrorParticleTimer_ = std::fmod(mirrorParticleTimer_, kInterval);
+	const float widthPhase = static_cast<float>(mirrorParticleStep_) / static_cast<float>(kWidthSteps - 1) * 2.0f - 1.0f;
+	mirrorParticleStep_ = (mirrorParticleStep_ + 1) % kWidthSteps;
+	const auto* camera = cameraManager_ ? cameraManager_->GetActiveCamera() : nullptr;
+	StageMapObjectIndex index;
+	if (const auto* level = stageMapRepository_.GetLevelData()) { index.Build(*level); }
+	const auto& mirrorData = index.GetCarryableMirrors();
+	const std::string firstName = !mirrorData.empty() && mirrorData.front() ? mirrorData.front()->name : carryableMirrorName_;
+	const auto emit = [camera, widthPhase, &firstName](const CarryableMirror* mirror, const std::string& name) {
+		if (!mirror || !mirror->IsActive()) { return; }
+		const bool second = name != firstName;
+		const char* group = second ? kSecondMirrorParticleGroup : kCarryMirrorParticleGroup;
+		const float scale = second ? 3.5f : 1.5f;
+		const auto emitAt = [&](const Vector3& center, const Vector3& normal) {
+			// 鏡面に隠れないようCamera側へ寄せ、鏡の横幅を少しずつ巡回します。
+			const float side = camera && Dot(Subtract(camera->GetTranslate(), center), normal) < 0.0f ? -1.0f : 1.0f;
+			Vector3 across{ normal.z, 0.0f, -normal.x };
+			across = Length(across) > 0.001f ? Normalize(across) : Vector3{ 1.0f, 0.0f, 0.0f };
+			const float widthOffset = widthPhase * (std::max)(0.0f, mirror->GetMirror().GetWidth() * 0.5f - 0.45f);
+			const Vector3 position{
+				center.x + normal.x * side * 0.4f + across.x * widthOffset,
+				center.y - mirror->GetMirror().GetHeight() * 0.5f + normal.y * side * 0.4f,
+				center.z + normal.z * side * 0.4f + across.z * widthOffset };
+			Engine::ParticleManager::GetInstance()->EmitPillarSparkle(group, 1, position, scale);
+		};
+		// 鏡を運んだ後も追いかけず、呼び戻し先の初期地点だけを知らせます。
+		emitAt(mirror->GetStartPosition(), Vector3{ 0.0f, 0.0f, -1.0f });
+	};
+	emit(carryableMirror_.get(), carryableMirrorName_);
+	for (size_t i = 0; i < additionalCarryableMirrors_.size() && i < additionalCarryableMirrorNames_.size(); ++i) {
+		emit(additionalCarryableMirrors_[i].get(), additionalCarryableMirrorNames_[i]);
+	}
+}
+// 到達した地点より先の目印に触れた時だけ、Playerと各鏡の復帰先を更新します。
+void Stage::UpdateCheckpoint()
+{
+	if (!hasCheckpoint_ || !player_) { return; }
+	if (!checkpointReached_) { activeCheckpointIndex_ = -1; }
+	for (size_t index = static_cast<size_t>(activeCheckpointIndex_ + 1); index < checkpoints_.size(); ++index) {
+		const auto& checkpoint = checkpoints_[index];
+		if (Length(Subtract(player_->GetPosition(), checkpoint.position)) > checkpointRadius_) { continue; }
+		activeCheckpointIndex_ = static_cast<int>(index);
+		checkpointReached_ = true;
+		// 到達前の初期地点の粒子を残さず、新しい地点へ案内を切り替えます。
+		Engine::ParticleManager::GetInstance()->ClearParticles(kCarryMirrorParticleGroup);
+		Engine::ParticleManager::GetInstance()->ClearParticles(kSecondMirrorParticleGroup);
+		// 目印は床上、Playerの復帰位置は体の中心に合わせて少し上へ置きます。
+		checkpointPosition_ = Add(checkpoint.position, Vector3{ 0.0f, 0.72f, 0.0f });
+		// 一枚用の地点では、持っている鏡が２でも鏡１に持ち替え、鏡２は元の復帰先へ戻します。
+		if (checkpoint.mirrorNames.size() == 1 && carryableMirror_ && carryableMirror_->IsCarried() &&
+			carryableMirrorName_ != checkpoint.mirrorNames.front()) {
+			for (size_t other = 0; other < additionalCarryableMirrors_.size() && other < additionalCarryableMirrorNames_.size(); ++other) {
+				if (!additionalCarryableMirrors_[other] || additionalCarryableMirrorNames_[other] != checkpoint.mirrorNames.front()) { continue; }
+				carryableMirror_->ResetForStage();
+				additionalCarryableMirrors_[other]->SetCarried(true);
+				std::swap(carryableMirror_, additionalCarryableMirrors_[other]);
+				std::swap(carryableMirrorName_, additionalCarryableMirrorNames_[other]);
+				if (other < additionalCheckpointMirrorPositions_.size()) {
+					std::swap(checkpointMirrorPosition_, additionalCheckpointMirrorPositions_[other]);
+				}
+				lastDroppedMirror_ = nullptr;
+				mirrorWarpHoldSeconds_ = 0.0f;
+				mirrorWarpHoldEligible_ = false;
+				break;
+			}
+		}
+		checkpointMirrorPosition_ = carryableMirror_ ? carryableMirror_->GetStartPosition() : Vector3{};
+		for (size_t slot = 0; slot < checkpoint.mirrorNames.size(); ++slot) {
+			if (carryableMirror_ && checkpoint.mirrorNames[slot] == carryableMirrorName_) {
+				checkpointMirrorPosition_ = checkpoint.mirrorPositions[slot];
+				carryableMirror_->SetActive(true);
+				carryableMirror_->SetStartPosition(checkpointMirrorPosition_);
+				// 置いていた鏡は中間地点で通常の向きへ戻し、所持中は手元を維持します。
+				if (!carryableMirror_->IsCarried()) { carryableMirror_->ResetForRespawn(); }
+			}
+			for (size_t other = 0; other < additionalCarryableMirrors_.size(); ++other) {
+				if (additionalCarryableMirrors_[other] && other < additionalCarryableMirrorNames_.size() &&
+					checkpoint.mirrorNames[slot] == additionalCarryableMirrorNames_[other]) {
+					additionalCarryableMirrors_[other]->SetActive(true);
+					additionalCarryableMirrors_[other]->SetStartPosition(checkpoint.mirrorPositions[slot]);
+					if (!additionalCarryableMirrors_[other]->IsCarried()) {
+						additionalCarryableMirrors_[other]->ResetForRespawn();
+					}
+					if (other < additionalCheckpointMirrorPositions_.size()) {
+						additionalCheckpointMirrorPositions_[other] = checkpoint.mirrorPositions[slot];
+					}
+				}
+			}
+		}
+		break;
+	}
+}
 // 部品が一秒の消失を終えた後だけ、Stageが復帰位置と次Sceneを決めます。
 void Stage::UpdateLightDeath(float deltaTime)
 {
@@ -750,13 +1797,18 @@ void Stage::UpdateLightDeath(float deltaTime)
 		return;
 	}
 
-	const Vector3 respawnPosition = GetStagePlayerStartPosition();
+	const Vector3 respawnPosition = checkpointReached_ ? checkpointPosition_ : GetStagePlayerStartPosition();
 	player_->ResetForRespawn(respawnPosition);
-	// 鏡も所持状態と落とした位置を残さず、現在のStageの開始位置へ戻します。
-	if (carryableMirror_) {
-		carryableMirror_->ResetForRespawn();
+	// 復帰後は鏡を拾い直すまでワープできないよう、所持履歴と長押し状態を消します。
+	lastDroppedMirror_ = nullptr;
+	mirrorWarpHoldSeconds_ = 0.0f;
+	mirrorWarpHoldEligible_ = false;
+	mirrorWarpLockRemaining_ = 0.0f;
+	if (carryableMirror_) { carryableMirror_->ResetForStage(); }
+	for (const auto& mirror : additionalCarryableMirrors_) {
+		if (mirror) { mirror->ResetForStage(); }
 	}
-	if (lightDeath_.GetDeathCount() >= 3) {
+	if (lightDeath_.GetRemainingHp() == 0) {
 		// 切替フェード中にも初期位置のPlayerが一瞬映らないよう、透明のまま待機します。
 		player_->SetVisualOpacity(0.0f);
 		stageLightWarning_.UpdateDeath(*player_, 1.0f);
@@ -773,6 +1825,102 @@ void Stage::UpdateLightDeath(float deltaTime)
 		}
 	}
 	lightDeath_.CompleteRespawn();
+	// 復帰したフレームから数字を減らし、消失演出中の表示を維持します。
+	if (stagePauseOverlay_ && !stagePauseOverlay_->SetRemainingHp(lightDeath_.GetDisplayedHp())) {
+		Logger::Log("Stage HP display failed: the number texture could not be updated.");
+		isStageReady_ = false;
+		PostQuitMessage(1);
+	}
+}
+
+// 仕掛けを初期状態へ戻し、HPと到達済みの中間地点だけを引き継ぎます。
+bool Stage::RestartFromCheckpoint()
+{
+	if (!player_) { return false; }
+	const StageLightDeath savedHp = lightDeath_;
+	const bool reached = checkpointReached_;
+	const int reachedIndex = activeCheckpointIndex_;
+	const Vector3 previousRespawn = checkpointPosition_;
+	// 未保存の地点が消えた場合に備え、到達した地点までの名前を順番に控えます。
+	std::vector<std::string> reachedNames;
+	if (reached && reachedIndex >= 0) {
+		for (size_t index = 0; index < checkpoints_.size() && index <= static_cast<size_t>(reachedIndex); ++index) {
+			reachedNames.push_back(checkpoints_[index].name);
+		}
+	}
+	// 再読込で鏡の数や操作対象が変わっても、別の鏡へ復帰位置を渡さないよう名前で記録します。
+	struct MirrorStart { std::string name; Vector3 position; bool active; };
+	std::vector<MirrorStart> mirrorStarts;
+	if (carryableMirror_) { mirrorStarts.push_back({ carryableMirrorName_, carryableMirror_->GetStartPosition(), carryableMirror_->IsActive() }); }
+	for (size_t index = 0; index < additionalCarryableMirrors_.size() && index < additionalCarryableMirrorNames_.size(); ++index) {
+		if (additionalCarryableMirrors_[index]) {
+			mirrorStarts.push_back({ additionalCarryableMirrorNames_[index], additionalCarryableMirrors_[index]->GetStartPosition(), additionalCarryableMirrors_[index]->IsActive() });
+		}
+	}
+	if (!LoadStage(stageMapRepository_.GetStageId(), false)) { return false; }
+	lightDeath_ = savedHp;
+	lightDeath_.CompleteRespawn();
+	// 同じ地点が消えた時は、保存済みの中で最後に通過した地点を探します。
+	activeCheckpointIndex_ = -1;
+	for (auto name = reachedNames.rbegin(); name != reachedNames.rend() && activeCheckpointIndex_ < 0; ++name) {
+		for (size_t index = 0; index < checkpoints_.size(); ++index) {
+			if (checkpoints_[index].name == *name) { activeCheckpointIndex_ = static_cast<int>(index); break; }
+		}
+	}
+	checkpointReached_ = activeCheckpointIndex_ >= 0;
+	const bool sameCheckpoint = checkpointReached_ && !reachedNames.empty() &&
+		checkpoints_[activeCheckpointIndex_].name == reachedNames.back();
+	Vector3 respawn = GetStagePlayerStartPosition();
+	if (sameCheckpoint) {
+		respawn = previousRespawn;
+	} else {
+		// 戻り先が変わった場合は、その地点の鏡位置を使い、別の地点の値を引き継ぎません。
+		mirrorStarts.clear();
+		if (checkpointReached_) {
+			const auto& checkpoint = checkpoints_[activeCheckpointIndex_];
+			respawn = Add(checkpoint.position, Vector3{ 0.0f, 0.72f, 0.0f });
+			// 選び直した地点までに有効化された鏡は、途中の一枚用地点でも残します。
+			for (int point = 0; point <= activeCheckpointIndex_; ++point) {
+				const auto& passed = checkpoints_[point];
+				for (size_t slot = 0; slot < passed.mirrorNames.size() && slot < passed.mirrorPositions.size(); ++slot) {
+					auto saved = std::find_if(mirrorStarts.begin(), mirrorStarts.end(), [&](const MirrorStart& entry) { return entry.name == passed.mirrorNames[slot]; });
+					if (saved == mirrorStarts.end()) { mirrorStarts.push_back({ passed.mirrorNames[slot], passed.mirrorPositions[slot], true }); }
+					else { saved->position = passed.mirrorPositions[slot]; saved->active = true; }
+				}
+			}
+		}
+	}
+	if (checkpointReached_) { checkpointPosition_ = respawn; }
+	const auto restoreMirrorStart = [&mirrorStarts](CarryableMirror* mirror, const std::string& name) {
+		if (!mirror) { return; }
+		const auto saved = std::find_if(mirrorStarts.begin(), mirrorStarts.end(),
+			[&name](const MirrorStart& start) { return start.name == name; });
+		if (saved != mirrorStarts.end()) {
+			mirror->SetStartPosition(saved->position);
+			mirror->SetActive(saved->active);
+		}
+		mirror->ResetForStage();
+	};
+	// 同じ名前の鏡だけを元の復帰先に戻し、未保存の鏡が消えた場合は読み直した配置を使います。
+	restoreMirrorStart(carryableMirror_.get(), carryableMirrorName_);
+	if (carryableMirror_) { checkpointMirrorPosition_ = carryableMirror_->GetStartPosition(); }
+	for (size_t index = 0; index < additionalCarryableMirrors_.size() && index < additionalCarryableMirrorNames_.size(); ++index) {
+		auto* mirror = additionalCarryableMirrors_[index].get();
+		restoreMirrorStart(mirror, additionalCarryableMirrorNames_[index]);
+		if (mirror && index < additionalCheckpointMirrorPositions_.size()) {
+			additionalCheckpointMirrorPositions_[index] = mirror->GetStartPosition();
+		}
+	}
+	// 開始演出やCameraの補間を残すと、復帰直後に元の着地点へ戻されます。
+	if (stageStart_) { stageStart_->Cancel(); }
+	player_->ResetForRespawn(respawn);
+	stageLightWarning_.Reset(*player_);
+	stageGoal_.ClearGoal();
+	if (cameraManager_ && cameraController_) {
+		stageCameraEvents_.ResetForRespawn(*cameraManager_);
+		cameraController_->ResetToInitialState(respawn);
+	}
+	return true;
 }
 
 // 台座全体ではなく中央の光へ入った時に、PlayerとCameraのクリア演出を始めます。
@@ -928,10 +2076,12 @@ void Stage::ApplyStageStartSettings(
 		stagePlayerStartPosition_ = playerStartData->translation;
 	}
 
-	if (carryableMirror_) {
-		// 所持中のHot Reloadでも、次の復帰に使う開始位置は現在のStageへ更新します。
-		carryableMirror_->SetStartPosition(carryableMirrorData
-			? carryableMirrorData->translation : kDefaultCarryableMirrorPosition);
+	if (carryableMirror_ && !checkpointReached_) {
+		// 開始位置が変わった時だけ更新し、無関係な再読込で置いた鏡を移動しません。
+		const Vector3 desired = carryableMirrorData ? carryableMirrorData->translation : kDefaultCarryableMirrorPosition;
+		if (Length(Subtract(carryableMirror_->GetStartPosition(), desired)) > 0.001f) {
+			carryableMirror_->SetStartPosition(desired);
+		}
 	}
 	// Stage間で未指定の開始演出値を引き継がないよう、各読込の既定値へ戻します。
 	stageStartSettings_ = {};
@@ -985,7 +2135,7 @@ void Stage::ApplyFloorData(const LevelLoader::ObjectData& floorData)
 bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 {
 	// JSONのObjectDataを分類し、既存の床・鏡・Camera・追加モデルへ反映する中心処理です。
-	LevelLoader::LevelData* levelData = stageMapRepository_.GetLevelData();
+	const LevelLoader::LevelData* levelData = stageMapRepository_.GetLevelData();
 	if (!levelData || !floor_) {
 		return false;
 	}
@@ -995,11 +2145,15 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 	objectIndex.Build(*levelData);
 	const LevelLoader::ObjectData* floorData = objectIndex.GetFloor();
 	const LevelLoader::ObjectData* playerStartData = objectIndex.GetPlayerStart();
+	const auto& checkpointDataList = objectIndex.GetCheckpoints();
 	const LevelLoader::ObjectData* carryableMirrorData = objectIndex.GetCarryableMirror();
+	const auto& carryableMirrorDataList = objectIndex.GetCarryableMirrors();
+	const auto& checkpointMirrorDataList = objectIndex.GetCheckpointMirrors();
 	const LevelLoader::ObjectData* chargeSwitchData = objectIndex.GetChargeSwitch();
 	const LevelLoader::ObjectData* mirrorFloorData = objectIndex.GetMirrorFloor();
 	const LevelLoader::ObjectData* orbitLightData = objectIndex.GetOrbitLight();
 	const auto& staticLightData = objectIndex.GetStaticLights();
+	const auto& movingLightData = objectIndex.GetMovingLights();
 	const std::vector<const LevelLoader::ObjectData*>& mirrorDataList = objectIndex.GetFixedMirrors();
 	std::vector<const LevelLoader::ObjectData*> additionalObjects = objectIndex.GetRuntimeObjects();
 	const std::vector<const LevelLoader::ObjectData*>& eventTriggerDataList = objectIndex.GetEventTriggers();
@@ -1026,6 +2180,30 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 	{
 		return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
 	};
+	StageHazardLights::MovingLightPositions movingPositions{};
+	if (objectIndex.HasMovingLightSetup()) {
+		for (const LevelLoader::ObjectData* light : movingLightData) {
+			if (!light || !isFinitePosition(light->translation)) { return false; }
+			// 旧マップで固定鏡がなく非表示だった回転Lightは、値を残したまま有効化しません。
+			const auto* setup = objectIndex.GetMovingLightSetup();
+			if (!setup->eventId.empty() && light->name == setup->eventId) { continue; }
+			if (light->objectType == "CEILING_SWEEP_LIGHT") { movingPositions.ceilingSweep.push_back(light->translation); }
+			else if (light->objectType == "HORIZONTAL_MOVE_LIGHT") { movingPositions.horizontalMove.push_back(light->translation); }
+			else if (light->objectType == "BOTTOM_PULSE_LIGHT") { movingPositions.bottomPulse.push_back(light->translation); }
+			else if (light->objectType == "ORBIT_LIGHT") { movingPositions.orbit.push_back(light->translation); }
+		}
+	} else {
+		// 明示設定がない旧JSONでは、現在のStage1と同じ位置と時間変化を維持します。
+		movingPositions.ceilingSweep = { { 18.0f, 4.25f, 26.0f } };
+		movingPositions.horizontalMove = { { 32.0f, 1.0f, 30.0f } };
+		movingPositions.bottomPulse = { { 28.0f, -1.98f, 45.0f } };
+		movingPositions.orbit = { orbitLightData ? orbitLightData->translation : Vector3{ 24.0f, 0.0f, 62.0f } };
+	}
+	const size_t maximumMovingLights = StageHazardLights::kMaximumMovingLightsPerType;
+	if (movingPositions.ceilingSweep.size() > maximumMovingLights || movingPositions.horizontalMove.size() > maximumMovingLights ||
+		movingPositions.bottomPulse.size() > maximumMovingLights || movingPositions.orbit.size() > maximumMovingLights) {
+		return false;
+	}
 	for (const LevelLoader::ObjectData* light : staticLightData) {
 		if (!light || light->controlPoints.size() != 1 ||
 			!isFinitePosition(light->translation) || !isFinitePosition(light->controlPoints.front()) ||
@@ -1043,6 +2221,107 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 		return false;
 	}
 
+	// 鏡は最大二枚で、各中間地点には必ず鏡１の位置が必要です。
+	if (carryableMirrorDataList.size() > 2) { return false; }
+	std::vector<CheckpointPlacement> newCheckpoints;
+	for (const auto* checkpoint : checkpointDataList) {
+		if (!checkpoint || !isFinitePosition(checkpoint->translation) ||
+			!std::isfinite(checkpoint->scaling.x) || checkpoint->scaling.x <= 0.0f ||
+			(checkpointDataList.size() > 1 && checkpoint->name.empty())) { return false; }
+		for (const auto& existing : newCheckpoints) {
+			if (existing.name == checkpoint->name) { return false; }
+		}
+		CheckpointPlacement placement{};
+		placement.name = checkpoint->name;
+		placement.position = checkpoint->translation;
+		for (const auto* mirrorPosition : checkpointMirrorDataList) {
+			if (!mirrorPosition || !isFinitePosition(mirrorPosition->translation)) { return false; }
+			const bool belongs = mirrorPosition->checkpointId == checkpoint->name ||
+				(checkpointDataList.size() == 1 && mirrorPosition->checkpointId.empty());
+			if (!belongs) { continue; }
+			std::string mirrorName = mirrorPosition->eventId;
+			if (mirrorName.empty() && carryableMirrorDataList.size() == 1) {
+				mirrorName = carryableMirrorDataList.front()->name;
+			}
+			bool exists = false;
+			for (const auto* mirror : carryableMirrorDataList) {
+				if (mirror && mirror->name == mirrorName) { exists = true; break; }
+			}
+			if (!exists || std::find(placement.mirrorNames.begin(), placement.mirrorNames.end(), mirrorName)
+				!= placement.mirrorNames.end()) { return false; }
+			placement.mirrorNames.push_back(mirrorName);
+			placement.mirrorPositions.push_back(mirrorPosition->translation);
+		}
+		if (!carryableMirrorDataList.empty() &&
+			std::find(placement.mirrorNames.begin(), placement.mirrorNames.end(), carryableMirrorDataList[0]->name)
+			== placement.mirrorNames.end()) { return false; }
+
+		newCheckpoints.push_back(std::move(placement));
+	}
+	// 対応する中間地点がない座標を見落として成功扱いしません。
+	for (const auto* mirrorPosition : checkpointMirrorDataList) {
+		if (!mirrorPosition) { return false; }
+		bool found = checkpointDataList.size() == 1 && mirrorPosition->checkpointId.empty();
+		for (const auto& checkpoint : newCheckpoints) {
+			if (!mirrorPosition->checkpointId.empty() && checkpoint.name == mirrorPosition->checkpointId) { found = true; }
+		}
+		if (!found) { return false; }
+	}
+	// 複数枚では名前を識別子にし、持ち替え後も各JSONと復帰位置を対応させます。
+	for (size_t index = 0; index < carryableMirrorDataList.size(); ++index) {
+		const auto* data = carryableMirrorDataList[index];
+		if (!data || !isFinitePosition(data->translation) ||
+			(carryableMirrorDataList.size() > 1 && data->name.empty())) {
+			return false;
+		}
+		for (size_t other = 0; other < index; ++other) {
+			if (carryableMirrorDataList[other]->name == data->name) { return false; }
+		}
+	}
+	const auto findMirrorIndex = [&carryableMirrorDataList](const std::string& name) {
+		for (size_t index = 0; index < carryableMirrorDataList.size(); ++index) {
+			if (carryableMirrorDataList[index]->name == name) { return index; }
+		}
+		return carryableMirrorDataList.size();
+	};
+	bool keepMirrors = !carryableMirrorName_.empty() &&
+		additionalCarryableMirrors_.size() + 1 == carryableMirrorDataList.size() &&
+		additionalCarryableMirrorNames_.size() == additionalCarryableMirrors_.size() &&
+		findMirrorIndex(carryableMirrorName_) < carryableMirrorDataList.size();
+	for (const auto& name : additionalCarryableMirrorNames_) {
+		keepMirrors = keepMirrors && findMirrorIndex(name) < carryableMirrorDataList.size();
+	}
+	std::vector<std::unique_ptr<CarryableMirror>> rebuiltAdditionalMirrors;
+	std::vector<std::string> rebuiltAdditionalNames;
+	std::unique_ptr<CarryableMirror> rebuiltPrimaryMirror;
+	std::string rebuiltPrimaryName;
+	if (!keepMirrors && !carryableMirrorDataList.empty()) {
+		// 今操作している鏡が残るならそのまま使い、追加・削除で別の鏡と入れ替えません。
+		rebuiltPrimaryName = findMirrorIndex(carryableMirrorName_) < carryableMirrorDataList.size()
+			? carryableMirrorName_ : carryableMirrorDataList.front()->name;
+		const auto hasExisting = [this](const std::string& name) {
+			if (carryableMirror_ && carryableMirrorName_ == name) { return true; }
+			for (size_t index = 0; index < additionalCarryableMirrorNames_.size(); ++index) {
+				if (additionalCarryableMirrorNames_[index] == name && additionalCarryableMirrors_[index]) { return true; }
+			}
+			return false;
+		};
+		for (const auto* data : carryableMirrorDataList) {
+			std::unique_ptr<CarryableMirror> created;
+			if (!hasExisting(data->name)) {
+				created = StageMirrorFactory::CreateCarryableMirror(
+					object3dCommon_, data->fileName.empty() ? "debug/plane.obj" : data->fileName,
+					data->translation, 3.6f, 3.6f);
+				if (!created) { return false; }
+			}
+			if (data->name == rebuiltPrimaryName) {
+				rebuiltPrimaryMirror = std::move(created);
+			} else {
+				rebuiltAdditionalNames.push_back(data->name);
+				rebuiltAdditionalMirrors.push_back(std::move(created));
+			}
+		}
+	}
 	// Mirrorタグの数だけ固定鏡を作るため、JSONへMirrorを追加すれば複数配置できます。
 	const bool rebuildFixedMirrors =
 		rebuildRuntimeObjects || fixedMirrors_.size() != mirrorDataList.size();
@@ -1066,16 +2345,121 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 		return false;
 	}
 
+	// 名前が一致する再読込では所持・位置・最後に置いた鏡を維持します。
+	if (!keepMirrors && !carryableMirrorDataList.empty()) {
+		// 名前で既存の鏡を移し替え、生成に失敗する可能性がなくなってから所有を更新します。
+		const auto takeExisting = [this](const std::string& name) -> std::unique_ptr<CarryableMirror> {
+			if (carryableMirror_ && carryableMirrorName_ == name) { return std::move(carryableMirror_); }
+			for (size_t index = 0; index < additionalCarryableMirrorNames_.size(); ++index) {
+				if (additionalCarryableMirrorNames_[index] == name) {
+					return std::move(additionalCarryableMirrors_[index]);
+				}
+			}
+			return nullptr;
+		};
+		auto primary = takeExisting(rebuiltPrimaryName);
+		if (!primary) { primary = std::move(rebuiltPrimaryMirror); }
+		for (size_t index = 0; index < rebuiltAdditionalNames.size(); ++index) {
+			auto existing = takeExisting(rebuiltAdditionalNames[index]);
+			if (existing) { rebuiltAdditionalMirrors[index] = std::move(existing); }
+		}
+		bool lastStillExists = primary.get() == lastDroppedMirror_;
+		for (const auto& mirror : rebuiltAdditionalMirrors) {
+			lastStillExists = lastStillExists || mirror.get() == lastDroppedMirror_;
+		}
+		if (!lastStillExists) { lastDroppedMirror_ = nullptr; }
+		carryableMirror_ = std::move(primary);
+		carryableMirrorName_ = rebuiltPrimaryName;
+		additionalCarryableMirrors_ = std::move(rebuiltAdditionalMirrors);
+		additionalCarryableMirrorNames_ = std::move(rebuiltAdditionalNames);
+		carryableMirrorData = carryableMirrorDataList[findMirrorIndex(carryableMirrorName_)];
+	} else if (keepMirrors) {
+		carryableMirrorData = carryableMirrorDataList[findMirrorIndex(carryableMirrorName_)];
+	}
+	// 到達前の初期配置はJSONに従い、途中からの鏡は非表示・判定なしで待機させます。
+	if (!checkpointReached_) {
+		const auto applyStartVisibility = [&](CarryableMirror* mirror, const std::string& name) {
+			const size_t index = findMirrorIndex(name);
+			if (mirror && index < carryableMirrorDataList.size()) { mirror->SetActive(!carryableMirrorDataList[index]->spawnOnCheckpoint); }
+		};
+		applyStartVisibility(carryableMirror_.get(), carryableMirrorName_);
+		for (size_t index = 0; index < additionalCarryableMirrors_.size() && index < additionalCarryableMirrorNames_.size(); ++index) {
+			applyStartVisibility(additionalCarryableMirrors_[index].get(), additionalCarryableMirrorNames_[index]);
+		}
+		if (lastDroppedMirror_ && !lastDroppedMirror_->IsActive()) { lastDroppedMirror_ = nullptr; }
+	}
+	// 鏡ごとの位置は現在の初期地点を基準にし、対象地点に指定された鏡だけ移動します。
+	additionalCheckpointMirrorPositions_.clear();
+	for (const auto& mirror : additionalCarryableMirrors_) {
+		additionalCheckpointMirrorPositions_.push_back(mirror ? mirror->GetStartPosition() : Vector3{});
+	}
 	// 失敗し得る生成が終わってから、Sceneが所有する状態をまとめて更新します。
 	ApplyStageStartSettings(playerStartData, carryableMirrorData, mapChipData.playerStartChip);
+	// 追加の鏡も自分のJSON座標だけを反映し、別の鏡を動かしません。
+	if (!checkpointReached_) {
+		for (size_t index = 0; index < additionalCarryableMirrors_.size(); ++index) {
+			const size_t dataIndex = findMirrorIndex(additionalCarryableMirrorNames_[index]);
+			if (dataIndex < carryableMirrorDataList.size() && additionalCarryableMirrors_[index] &&
+				Length(Subtract(additionalCarryableMirrors_[index]->GetStartPosition(), carryableMirrorDataList[dataIndex]->translation)) > 0.001f) {
+				additionalCarryableMirrors_[index]->SetStartPosition(carryableMirrorDataList[dataIndex]->translation);
+			}
+		}
+	}
+	// 以前到達した名前が残る場合は、新しいJSON上の同じ地点を復帰先にします。
+	std::string reachedName;
+	if (checkpointReached_ && activeCheckpointIndex_ >= 0 &&
+		static_cast<size_t>(activeCheckpointIndex_) < checkpoints_.size()) {
+		reachedName = checkpoints_[activeCheckpointIndex_].name;
+	}
+	checkpoints_ = std::move(newCheckpoints);
+	activeCheckpointIndex_ = -1;
+	if (checkpointReached_) {
+		for (size_t index = 0; index < checkpoints_.size(); ++index) {
+			if (checkpoints_[index].name == reachedName) { activeCheckpointIndex_ = static_cast<int>(index); break; }
+		}
+		if (activeCheckpointIndex_ < 0) { checkpointReached_ = false; }
+	}
+	hasCheckpoint_ = !checkpoints_.empty();
+	if (hasCheckpoint_) {
+		const auto& checkpoint = checkpoints_[checkpointReached_ ? activeCheckpointIndex_ : 0];
+		// JSONの座標は床上の目印を表し、Playerはそこから体の高さ分だけ上へ戻します。
+		checkpointPosition_ = Add(checkpoint.position, Vector3{ 0.0f, 0.72f, 0.0f });
+		checkpointRadius_ = 2.0f;
+		checkpointMirrorPosition_ = carryableMirror_ ? carryableMirror_->GetStartPosition() : Vector3{};
+		for (size_t index = 0; index < checkpoint.mirrorNames.size(); ++index) {
+			if (checkpoint.mirrorNames[index] == carryableMirrorName_) {
+				checkpointMirrorPosition_ = checkpoint.mirrorPositions[index];
+			}
+			for (size_t other = 0; other < additionalCarryableMirrorNames_.size(); ++other) {
+				if (checkpoint.mirrorNames[index] == additionalCarryableMirrorNames_[other]) {
+					additionalCheckpointMirrorPositions_[other] = checkpoint.mirrorPositions[index];
+				}
+			}
+		}
+		if (checkpointReached_) {
+			if (carryableMirror_) { carryableMirror_->SetStartPosition(checkpointMirrorPosition_); }
+			for (size_t index = 0; index < additionalCarryableMirrors_.size(); ++index) {
+				if (additionalCarryableMirrors_[index]) {
+					additionalCarryableMirrors_[index]->SetStartPosition(additionalCheckpointMirrorPositions_[index]);
+				}
+			}
+		}
+	} else {
+		checkpointReached_ = false;
+	}
 	// Lighting未指定のStageへ、直前Stageの色や明るさを持ち越しません。
 	stageLighting_.InitializeDefaults();
 	stageLighting_.ApplyLevel(levelData->hasLighting ? &levelData->lighting : nullptr);
 	ApplyFloorData(*floorData);
 	// JSONがないStageへ前の配置を持ち越さず、固定LightをStage単位で入れ替えます。
 	hazardLights_.SetStaticLights(std::move(staticLights));
-	// 指定がないStageでは従来の中心へ戻し、直前のStageの配置を持ち越しません。
-	hazardLights_.SetOrbitCenter(orbitLightData ? orbitLightData->translation : Vector3{ 24.0f, 0.0f, 62.0f });
+	// Lightの上限と座標を事前確認してから全配置を確定し、Stage間で持ち越しません。
+	hasExplicitMovingLights_ = objectIndex.HasMovingLightSetup();
+	hazardLights_.SetMovingLightPositions(std::move(movingPositions));
+	if (!hasExplicitMovingLights_) {
+		// 旧JSONでは回転中心のYを使わない従来動作を維持します。
+		hazardLights_.SetOrbitCenter(orbitLightData ? orbitLightData->translation : Vector3{ 24.0f, 0.0f, 62.0f });
+	}
 	StageLightPuzzle::Settings puzzleSettings = lightPuzzle_.GetSettings();
 	if (chargeSwitchData) {
 		puzzleSettings.chargeSwitchPosition = chargeSwitchData->translation;

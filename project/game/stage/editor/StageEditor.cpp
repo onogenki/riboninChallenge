@@ -85,12 +85,9 @@ void StageEditor::DrawPlayerControls(Context& context)
 	if (!context.player) {
 		return;
 	}
-	// 既存のInspectorに収め、Stage Lightingの背後へ隠れて編集できなくなるのを防ぎます。
-	const unsigned int inspectorDockId = ImGuiManager::GetInstance()->GetInspectorDockId();
-	if (inspectorDockId != 0) {
-		ImGui::SetNextWindowDockID(inspectorDockId, ImGuiCond_Always);
-	}
-	if (ImGui::Begin("Stage Player")) {
+	// ウィンドウの表示状態はImGuiManagerが持ち、閉じた場合は編集処理を呼びません。
+	if (!ImGuiManager::GetInstance()->BeginStagePlayerWindow()) { return; }
+	{
 		ImGui::SeparatorText("Current Player (this run)");
 		Vector3 position = context.player->GetPosition();
 		if (ImGui::DragFloat3("Player Position", &position.x, 0.05f)) {
@@ -227,6 +224,16 @@ bool StageEditor::DrawLevelControls(
 		mapReloadStatus_ = message;
 	};
 
+	// Inspectorは元データを直接編集するため、適用に失敗した時に保存可能な状態へ戻します。
+	const auto previousObjects = context.levelData ? context.levelData->objects : std::vector<LevelLoader::ObjectData>{};
+	bool rejectedEdit = false;
+	// Inspectorで地点を移す前の位置を控え、所属する復帰位置も同じ移動量だけ動かします。
+	std::string editedCheckpointName;
+	Vector3 editedCheckpointPosition{};
+	if (context.levelData && selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(context.levelData->objects.size())) {
+		const auto& selected = context.levelData->objects[selectedObjectIndex_];
+		if (selected.objectType == "CHECKPOINT") { editedCheckpointName = selected.name; editedCheckpointPosition = selected.translation; }
+	}
 	const LevelEditorResult levelEditorResult =
 		ImGuiManager::GetInstance()->LevelHotReloadWindow(
 			autoMapReload_,
@@ -234,6 +241,7 @@ bool StageEditor::DrawLevelControls(
 			mapReloadStatus_,
 			context.levelData,
 			selectedObjectIndex_,
+			editViewport_.IsPlayerSelected(),
 			editHistory_.CanUndo(),
 			editHistory_.CanRedo());
 	if (levelEditorResult.undoRequested || levelEditorResult.redoRequested) {
@@ -270,10 +278,23 @@ bool StageEditor::DrawLevelControls(
 			levelEditor_.AddBoxCollider(levelEditorContext);
 		}
 		if (levelEditorResult.dataChanged) {
-			// 値だけ変わって画面へ反映できなかった時も、成功と誤認しないよう理由を表示します。
-			setStatus(context.applyLevelData && context.applyLevelData(false)
-				? "Edited in memory. Press Save Map to keep it."
-				: "Edit could not be applied. Check required Floor/Mirror data.");
+			if (!editedCheckpointName.empty() && selectedObjectIndex_ >= 0 && selectedObjectIndex_ < static_cast<int>(context.levelData->objects.size())) {
+				const auto& selected = context.levelData->objects[selectedObjectIndex_];
+				if (selected.objectType == "CHECKPOINT" && selected.name == editedCheckpointName) {
+					const Vector3 delta{ selected.translation.x - editedCheckpointPosition.x, selected.translation.y - editedCheckpointPosition.y, selected.translation.z - editedCheckpointPosition.z };
+					StageLevelEditor::MoveCheckpointMirrorPositions(*context.levelData, editedCheckpointName, delta);
+				}
+			}
+			if (context.applyLevelData && context.applyLevelData(false)) {
+				setStatus("Edited in memory. Press Save Map to keep it.");
+			} else {
+				// 適用前の全Objectを復元し、中間地点に連動する鏡の位置も一緒に戻します。
+				context.levelData->objects = previousObjects;
+				const bool restored = context.applyLevelData && context.applyLevelData(false);
+				rejectedEdit = true;
+				setStatus(restored ? "Invalid edit was discarded. Check positions and sizes."
+					: "Edit was discarded, but the previous stage could not be reapplied.");
+			}
 		}
 		if (levelEditorResult.addSphereRequested) {
 			levelEditor_.AddSphere(levelEditorContext);
@@ -287,10 +308,34 @@ bool StageEditor::DrawLevelControls(
 		if (levelEditorResult.addPathBoxRequested) {
 			levelEditor_.AddPathBox(levelEditorContext);
 		}
+		if (levelEditorResult.addStaticLightRequested) {
+			levelEditor_.AddStaticLight(levelEditorContext);
+		}
+		if (levelEditorResult.addMovingLightRequested != 0) {
+			levelEditor_.AddMovingLight(levelEditorContext, levelEditorResult.addMovingLightRequested == -1 ? 0 : levelEditorResult.addMovingLightRequested);
+		}
+		if (levelEditorResult.addCarryMirrorRequested) {
+			levelEditor_.AddCarryMirrorTwo(levelEditorContext);
+		}
+		if (levelEditorResult.removeCarryMirrorRequested) {
+			levelEditor_.RemoveCarryMirrorTwo(levelEditorContext);
+		}
+		if (levelEditorResult.addCheckpointOneMirrorRequested) {
+			levelEditor_.AddCheckpoint(levelEditorContext, 1);
+		}
+		if (levelEditorResult.addCheckpointTwoMirrorsRequested) {
+			levelEditor_.AddCheckpoint(levelEditorContext, 2);
+		}
+		if (levelEditorResult.addCheckpointMirrorTwoRequested) {
+			levelEditor_.SetCheckpointMirrorTwo(levelEditorContext, true);
+		}
+		if (levelEditorResult.removeCheckpointMirrorTwoRequested) {
+			levelEditor_.SetCheckpointMirrorTwo(levelEditorContext, false);
+		}
 		if (levelEditorResult.removeSelectedRequested) {
 			levelEditor_.RemoveSelectedObject(levelEditorContext);
 		}
-		if (levelEditorResult.saveRequested && context.saveLevelData) {
+		if (levelEditorResult.saveRequested && !rejectedEdit && context.saveLevelData) {
 			context.saveLevelData();
 		}
 	}
@@ -320,7 +365,9 @@ void StageEditor::DrawViewport(Context& context)
 	viewportContext.levelData = context.levelData;
 	viewportContext.camera = context.activeCamera;
 	viewportContext.floor = context.floor;
+	viewportContext.player = context.player;
 	viewportContext.carryableMirror = context.carryableMirror;
+	viewportContext.findCarryableMirror = context.findCarryableMirror;
 	viewportContext.fixedMirrors = context.fixedMirrors;
 	viewportContext.mapRuntime = context.mapRuntime;
 	viewportContext.selectedObjectIndex = &selectedObjectIndex_;
@@ -340,7 +387,7 @@ void StageEditor::ClampSelectedObjectIndex(std::size_t objectCount)
 {
 	selectedObjectIndex_ = objectCount == 0
 		? -1
-		: std::clamp(selectedObjectIndex_, 0, static_cast<int>(objectCount) - 1);
+		: std::clamp(selectedObjectIndex_, -1, static_cast<int>(objectCount) - 1);
 }
 
 // Stageを切り替えた後のUIが前Stageの選択と履歴を使わないよう、新しいJSONから始めます。

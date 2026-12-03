@@ -16,6 +16,13 @@
 #include <string>
 #include <Windows.h>
 
+// 実行時の公開APIを広げず、Repositoryの編集中データを検証します。
+class StageMapRepositorySmokeAccess
+{
+public:
+	static LevelLoader::LevelData* Edit(StageMapRepository& repository) { return repository.EditLevelData(); }
+};
+
 namespace
 {
 	// JSONから読み込んだVector3の各成分を、軸入替も含めて比較します。
@@ -30,6 +37,22 @@ namespace
 		const auto source = LevelLoader::Load("stage1");
 		if (!source) {
 			return false;
+		}
+		// 複数種類の動くLightと旧設定の保持情報を、実際に保存・再読込して比較します。
+		LevelLoader::ObjectData setup{};
+		setup.type = "EMPTY";
+		setup.name = "SmokeMovingSetup";
+		setup.objectType = "MOVING_LIGHT_CONFIG";
+		setup.eventId = "UnusedLegacyOrbit";
+		source->objects.push_back(setup);
+		const char* movingTypes[] = { "CEILING_SWEEP_LIGHT", "HORIZONTAL_MOVE_LIGHT", "BOTTOM_PULSE_LIGHT", "ORBIT_LIGHT" };
+		for (int kind = 0; kind < 4; ++kind) {
+			LevelLoader::ObjectData light{};
+			light.type = "EMPTY";
+			light.name = "SmokeMoving" + std::to_string(kind);
+			light.objectType = movingTypes[kind];
+			light.translation = { static_cast<float>(kind + 1), 2.5f, -3.25f };
+			source->objects.push_back(light);
 		}
 		StageMapObjectIndex before;
 		before.Build(*source);
@@ -56,6 +79,38 @@ namespace
 				MatchesVector3(after.GetMirrorFloor()->translation, before.GetMirrorFloor()->translation) &&
 				MatchesVector3(after.GetOrbitLight()->translation, before.GetOrbitLight()->translation) &&
 				MatchesVector3(after.GetFixedMirrors().front()->translation, before.GetFixedMirrors().front()->translation);
+			valid = valid && before.GetMovingLightSetup() && after.GetMovingLightSetup() &&
+				before.GetMovingLightSetup()->eventId == after.GetMovingLightSetup()->eventId &&
+				before.GetMovingLights().size() == after.GetMovingLights().size();
+			for (size_t i = 0; valid && i < before.GetMovingLights().size(); ++i) {
+				const auto* a = before.GetMovingLights()[i];
+				const auto* b = after.GetMovingLights()[i];
+				valid = a->name == b->name && a->objectType == b->objectType &&
+					MatchesVector3(a->translation, b->translation);
+			}
+			// 中間地点と鏡の対応名・座標も保存後に読み戻せることを確認します。
+			valid = valid && before.GetCheckpoints().size() == after.GetCheckpoints().size() &&
+				before.GetCheckpointMirrors().size() == after.GetCheckpointMirrors().size();
+			for (size_t i = 0; valid && i < before.GetCheckpoints().size(); ++i) {
+				valid = before.GetCheckpoints()[i]->name == after.GetCheckpoints()[i]->name &&
+					before.GetCheckpoints()[i]->checkpointModels == after.GetCheckpoints()[i]->checkpointModels &&
+					before.GetCheckpoints()[i]->textureOverride == after.GetCheckpoints()[i]->textureOverride &&
+					MatchesVector3(before.GetCheckpoints()[i]->translation, after.GetCheckpoints()[i]->translation);
+			}
+			for (size_t i = 0; valid && i < before.GetCheckpointMirrors().size(); ++i) {
+				const auto* a = before.GetCheckpointMirrors()[i];
+				const auto* b = after.GetCheckpointMirrors()[i];
+				valid = a->checkpointId == b->checkpointId && a->eventId == b->eventId &&
+					MatchesVector3(a->translation, b->translation);
+			}
+			// 鏡２が中間地点から出現する設定も、JSON保存・再読込で維持します。
+			valid = valid && before.GetCarryableMirrors().size() == after.GetCarryableMirrors().size();
+			for (size_t i = 0; valid && i < before.GetCarryableMirrors().size(); ++i) {
+				const auto* a = before.GetCarryableMirrors()[i];
+				const auto* b = after.GetCarryableMirrors()[i];
+				valid = a->name == b->name && a->spawnOnCheckpoint == b->spawnOnCheckpoint &&
+					MatchesVector3(a->translation, b->translation);
+			}
 			for (size_t i = 0; valid && i < before.GetStaticLights().size(); ++i) {
 				const auto* a = before.GetStaticLights()[i];
 				const auto* b = after.GetStaticLights()[i];
@@ -171,7 +226,7 @@ namespace
 				unsavedModel.name = "UnsavedSmokeModel";
 				unsavedModel.type = "MESH";
 				unsavedModel.fileName = "debug/floor.obj";
-				repository.GetLevelData()->objects.push_back(std::move(unsavedModel));
+				StageMapRepositorySmokeAccess::Edit(repository)->objects.push_back(std::move(unsavedModel));
 				continue;
 			}
 		}
@@ -347,10 +402,10 @@ namespace
 				repositorySaveChecks = rejected && keptCoordinates && saved && savedStage &&
 					repository.GetLevelData()->coordinateSystem == "engine" && savedStage->coordinateSystem == "engine";
 				// 不正なUTF-8でJSON出力を例外終了させ、保存済みJSONと編集中の座標系を守れるか確認します。
-				repository.GetLevelData()->coordinateSystem = "blender";
+				StageMapRepositorySmokeAccess::Edit(repository)->coordinateSystem = "blender";
 				LevelLoader::ObjectData invalidObject;
 				invalidObject.name = std::string(1, static_cast<char>(0xff));
-				repository.GetLevelData()->objects.push_back(invalidObject);
+				StageMapRepositorySmokeAccess::Edit(repository)->objects.push_back(invalidObject);
 				bool exceptionThrown = false;
 				try {
 					repository.Save(repositoryStatus);
@@ -701,6 +756,23 @@ int main()
 		"saved model and BOX survive reload while unsaved model and collider edits disappear");
 	check(CheckStageMapFileMonitor(),
 		"JSON and CSV changes reload once, including simultaneous saves; saving JSON synchronizes its timestamp");
+	// 開始位置の削除は出現条件の変更なので、Undo・Redoでも中間地点の設定を壊しません。
+	{
+		LevelLoader::LevelData level{};
+		LevelLoader::ObjectData mirror{};
+		mirror.name = "Mirror2";
+		mirror.objectType = "CARRYABLE_MIRROR";
+		level.objects.push_back(mirror);
+		int selected = 0;
+		StageEditHistory history;
+		history.Observe(level, selected, false);
+		level.objects[0].spawnOnCheckpoint = true;
+		history.Observe(level, selected, false);
+		const auto apply = []() { return true; };
+		const bool undoOk = history.CanUndo() && history.Undo(level, selected, apply) && !level.objects[0].spawnOnCheckpoint;
+		const bool redoOk = history.Redo(level, selected, apply) && level.objects[0].spawnOnCheckpoint;
+		check(undoOk && redoOk, "mirror start visibility supports undo and redo");
+	}
 	check(CheckStageEditHistory(),
 		"Stage edit history keeps one undo/redo step, groups drags, ignores PlayerStart, and rolls back failures");
 	std::cout << (failures == 0 ? "SUCCESS" : "FAILURE") << ": failures=" << failures << '\n';

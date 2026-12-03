@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include "WinApp.h"
 #include "DirectXCommon.h"
 #include "SrvManager.h"
@@ -40,6 +41,12 @@ protected:
 	void RequestEnd(int exitCode = 0);
 
 private:
+	// Reload前のフレーム時間を基準に、再読込後の入力再開を管理します。
+	void UpdateReloadInteraction();
+	std::chrono::steady_clock::time_point previousFrameTime_{};
+	double normalFrameSeconds_ = 1.0 / 60.0;
+	double stableFrameSeconds_ = 0.0;
+	bool reloadInteractionBlocked_ = false;
 	bool endRequest_ = false;
 	int exitCode_ = 0;
 	// 初期化途中で終了する時、まだ開始していないAudioとImGuiを解放しません。

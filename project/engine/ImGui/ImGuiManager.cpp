@@ -18,6 +18,26 @@
 #endif
 using namespace MyMath;
 
+#ifdef USE_IMGUI
+namespace {
+// Dock内のタブを明示的に選び、Windowのフォーカスだけで選択が変わらない問題を防ぎます。
+bool SelectDockedWindow(const char* name, bool* alreadySelected = nullptr)
+{
+	ImGuiWindow* window = ImGui::FindWindowByName(name);
+	if (!window || !window->DockNode || !window->DockNode->TabBar) { return false; }
+	ImGuiTabBar* tabs = window->DockNode->TabBar;
+	if (alreadySelected) {
+		*alreadySelected = tabs->SelectedTabId == window->TabId &&
+			(tabs->NextSelectedTabId == 0 || tabs->NextSelectedTabId == window->TabId);
+	}
+	// Dockは操作対象のWindowを優先するため、選択先とフォーカスをそろえます。
+	ImGui::SetWindowFocus(name);
+	tabs->NextSelectedTabId = window->TabId;
+	return true;
+}
+}
+#endif
+
 void ImGuiManager::Initialize([[maybe_unused]] Engine::WinApp* winApp, [[maybe_unused]]Engine::DirectXCommon* directXCommon, [[maybe_unused]]Engine::SrvManager* srvManager)
 {
 #ifdef USE_IMGUI
@@ -105,6 +125,77 @@ int ImGuiManager::TakeRequestedStageId()
 #endif
 }
 
+// TabBarの確定結果を確認し、テストで選択要求との違いを検出します。
+bool ImGuiManager::IsInspectorSelected() const
+{
+#ifdef USE_IMGUI
+	const ImGuiWindow* inspector = ImGui::FindWindowByName("Inspector");
+	const ImGuiTabBar* tabs = inspector && inspector->DockNode ? inspector->DockNode->TabBar : nullptr;
+	const bool selected = inspector && tabs && tabs->SelectedTabId == inspector->TabId &&
+		(tabs->NextSelectedTabId == 0 || tabs->NextSelectedTabId == inspector->TabId);
+	return selected;
+#else
+	return true;
+#endif
+}
+
+// Inspectorを閉じている時はBeginせず、非表示・折り畳み時もEndを必ず対応させます。
+bool ImGuiManager::BeginInspectorWindow(bool forceDock)
+{
+#ifdef USE_IMGUI
+	if (!showModelWindow_) { return false; }
+	if (inspectorDockId_ != 0) {
+		ImGui::SetNextWindowDockID(inspectorDockId_, forceDock ? ImGuiCond_Always : ImGuiCond_FirstUseEver);
+	}
+	if (!ImGui::Begin("Inspector", &showModelWindow_)) {
+		ImGui::End();
+		return false;
+	}
+	return true;
+#else
+	(void)forceDock;
+	return false;
+#endif
+}
+
+// Stage Playerを閉じた時はBeginせず、閉じた窓はWindowsメニューから再表示できます。
+bool ImGuiManager::BeginStagePlayerWindow()
+{
+#ifdef USE_IMGUI
+	if (!showStagePlayerWindow_) { return false; }
+	if (inspectorDockId_ != 0) {
+		ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
+	}
+	if (!ImGui::Begin("Stage Player", &showStagePlayerWindow_)) {
+		ImGui::End();
+		return false;
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+// ImGuiが直接読むキー・マウスも止め、Modalの背後にある編集操作を防ぎます。
+void ImGuiManager::SetReloadInteractionBlocked(bool blocked)
+{
+#ifdef USE_IMGUI
+	if (reloadInteractionBlocked_ != blocked && ImGui::GetCurrentContext()) {
+		ImGuiIO& io = ImGui::GetIO();
+		if (blocked) {
+			// このフレームに既に届いた入力も消し、以後の入力イベントは受付を止めます。
+			io.ClearEventsQueue();
+			io.ClearInputKeys();
+			io.ClearInputMouse();
+		}
+		io.SetAppAcceptingEvents(!blocked);
+	}
+	reloadInteractionBlocked_ = blocked;
+#else
+	// ImGuiを使わない構成では、入力停止はInput側だけで管理します。
+	(void)blocked;
+#endif
+}
 void ImGuiManager::Begin(const char* sceneName)
 {
 #ifdef USE_IMGUI
@@ -112,6 +203,10 @@ void ImGuiManager::Begin(const char* sceneName)
 	ImGui_ImplDX12_NewFrame();
 	ImGui_ImplWin32_NewFrame();
 	ImGui::NewFrame();
+	// Modalを全Windowより先に開き、再読込中のタブや編集操作を遮断します。
+	if (reloadInteractionBlocked_ && !ImGui::IsPopupOpen("Reloading resources")) {
+		ImGui::OpenPopup("Reloading resources");
+	}
 	BeginDockSpace(sceneName != nullptr ? sceneName : "Unknown");
 	stageSelectionId_ = 0;
 #endif
@@ -121,6 +216,47 @@ void ImGuiManager::End()
 {
 #ifdef USE_IMGUI
 	ImGui::End();
+	// 通常Windowの後に進捗を描き、Dock内の表示に文字を隠されないようにします。
+	if (ImGui::IsPopupOpen("Reloading resources")) {
+		// Game View上の当たり判定線と重ならないよう、進捗は画面上部に置きます。
+		const ImGuiViewport* viewport = ImGui::GetMainViewport();
+		ImGui::SetNextWindowPos(ImVec2(viewport->GetCenter().x, viewport->WorkPos.y + ImGui::GetFrameHeightWithSpacing() * 2.0f),
+			ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+	}
+	if (ImGui::BeginPopupModal("Reloading resources", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+		if (!reloadInteractionBlocked_) {
+			ImGui::CloseCurrentPopup();
+		} else {
+			const auto* models = Engine::ModelManager::GetInstance();
+			const auto* textures = Engine::TextureManager::GetInstance();
+			ImGui::TextUnformatted("Please wait. Controls are temporarily disabled.");
+			ImGui::Text("Models: %zu / %zu", models->GetReloadCompletedCount(), models->GetReloadTotalCount());
+			ImGui::Text("Textures: %zu / %zu", textures->GetReloadCompletedCount(), textures->GetReloadTotalCount());
+			if (!models->IsReloadQueued() && !textures->IsReloadQueued()) {
+				ImGui::TextUnformatted("Waiting for frame time to stabilize...");
+			}
+		}
+		ImGui::EndPopup();
+	}
+	// 全Windowの描画後に選択を確定し、後から生成されたタブに選択を奪われないようにします。
+	if (selectInspectorTab_ && showModelWindow_) {
+		bool selected = false;
+		// Dock再構築が終わり、実際に選択された時だけ要求を消します。
+		const bool canSelect = SelectDockedWindow("Inspector", &selected);
+		bool puzzleDockReady = true;
+		// 途中でパズルを閉じた時は、存在しないタブを待たずに選択を確定します。
+		if (waitForInitialPuzzleDock_ && showLightPuzzleWindow_) {
+			const ImGuiWindow* inspector = ImGui::FindWindowByName("Inspector");
+			const ImGuiWindow* puzzle = ImGui::FindWindowByName("Light Reflection Puzzle");
+			const ImGuiDockNode* dock = inspector ? inspector->DockNode : nullptr;
+			puzzleDockReady = dock && dock->TabBar && puzzle && puzzle->DockNode == dock &&
+				ImGui::TabBarFindTabByID(dock->TabBar, puzzle->TabId) != nullptr;
+		}
+		if (canSelect && selected && puzzleDockReady && !resetDockLayout_) {
+			selectInspectorTab_ = false;
+			waitForInitialPuzzleDock_ = false;
+		}
+	}
 	//ImGuiの内部コマンドを生成する
 	ImGui::Render();
 #endif
@@ -135,11 +271,11 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 	gameViewImageSize_ = {};
 	if (layoutSceneName_ != sceneName) {
 		layoutSceneName_ = sceneName;
-		layoutResetFrames_ = 120;
-	}
-	if (layoutResetFrames_ > 0) {
+		lightPuzzleSeenForScene_ = false;
+		waitForInitialPuzzleDock_ = false;
+		// 既定配置はScene変更時に一度だけ作り直し、手動操作を連続して上書きしません。
 		resetDockLayout_ = true;
-		--layoutResetFrames_;
+		selectInspectorTab_ = true;
 	}
 
 	const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -160,6 +296,97 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 	ImGui::Begin("Debug Dockspace", nullptr, hostFlags);
 	ImGui::PopStyleVar(3);
 
+	DrawMainMenuBar(sceneName);
+
+	const ImGuiID dockspaceId = ImGui::GetID("MainDockspaceV10");
+	ImGuiDockNode* dockNode = ImGui::DockBuilderGetNode(dockspaceId);
+	const bool hasUsableViewport = viewport->WorkSize.x >= 640.0f && viewport->WorkSize.y >= 360.0f;
+	const bool hasTinySavedLayout =
+		dockNode != nullptr && (dockNode->Size.x < 128.0f || dockNode->Size.y < 128.0f);
+	if (hasUsableViewport && (resetDockLayout_ || dockNode == nullptr || hasTinySavedLayout)) {
+		BuildDefaultDockLayout(dockspaceId);
+		resetDockLayout_ = false;
+	}
+	ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
+
+	if (showGameView_) {
+		// Window生成後も要求を保持し、DockのGame Viewタブを選択できた時だけ消します。
+		GameViewWindow();
+		if (requestGameViewFocus_ && SelectDockedWindow("Game View")) {
+			requestGameViewFocus_ = false;
+		}
+	}
+	if (showEditView_) {
+		EditViewWindow();
+	}
+
+	// 画面切替時だけInspectorを選び、普段は手動で選んだタブを維持します。
+	if (inspectorViewMode_ != activeSceneViewMode_) {
+		inspectorViewMode_ = activeSceneViewMode_;
+		selectInspectorTab_ = true;
+	}
+
+	const std::string currentSceneName = sceneName ? sceneName : "";
+	if (showModelWindow_ && IsGameViewActive()) {
+		if (inspectorDockId_ != 0) {
+			ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
+		}
+		ImGui::Begin("Inspector", &showModelWindow_);
+		ImGui::TextUnformatted("Game View");
+		ImGui::Separator();
+		// 編集対象のないSceneでは、Edit Viewに切り替えれば編集できると誤案内しません。
+		const bool hasSceneEditor = currentSceneName == "Debug" || currentSceneName == "Stage1" || currentSceneName == "Title";
+		ImGui::TextWrapped(hasSceneEditor ?
+			"Scene editing is locked. Switch to Edit View to select or transform objects." :
+			"This scene has no scene-specific editor. Use Debug to edit models and 2D textures.");
+		ImGui::End();
+	} else if (showModelWindow_ &&
+		currentSceneName != "Debug" &&
+		currentSceneName != "Stage1" &&
+		currentSceneName != "Title") {
+		if (inspectorDockId_ != 0) {
+			ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
+		}
+		ImGui::Begin("Inspector", &showModelWindow_);
+		// 専用EditorがないSceneでは、編集可能な場所を案内します。
+		ImGui::TextDisabled("This scene has no scene-specific editor. Use Debug to edit models and 2D textures.");
+		ImGui::Separator();
+		ImGui::End();
+	}
+	if (showSceneWindow_) {
+		SceneWindow(sceneName);
+	}
+	DrawTopToolsWindow();
+
+	if (IsGameViewActive()) {
+		RuntimeMonitorWindow(sceneName);
+	} else if (currentSceneName != "Debug" &&
+		currentSceneName != "Title" &&
+		currentSceneName != "Stage1") {
+		if (ImGui::Begin("Model Shelf")) {
+			ImGui::TextUnformatted("Edit View Model Shelf");
+			ImGui::Separator();
+			ImGui::TextWrapped("This scene has not registered a resource shelf yet.");
+			if (Engine::SceneManager::GetInstance()->GetCurrentSceneName() != "DEBUG") {
+				if (ImGui::Button("Go to Debug")) {
+					Engine::SceneManager::GetInstance()->ChangeScene("DEBUG");
+				}
+			}
+			ImGui::SameLine();
+			if (ImGui::Button("Reset Dock Layout")) {
+				ResetLayoutToDefault();
+			}
+		}
+		ImGui::End();
+	}
+	if (showDemoWindow_) {
+		ImGui::ShowDemoWindow(&showDemoWindow_);
+	}
+}
+
+// Display・Windows・Layoutをまとめ、Scene欄の表示だけを受け取ります。
+void ImGuiManager::DrawMainMenuBar(const char* sceneName)
+{
 	if (ImGui::BeginMenuBar()) {
 		if (ImGui::BeginMenu("Display")) {
 			const Engine::WinApp::WindowMode currentMode = winApp_->GetWindowMode();
@@ -183,6 +410,11 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 			ImGui::TextDisabled("Top Tools contains FPS / Capture / Post Effect");
 			ImGui::Separator();
 			ImGui::MenuItem("Inspector", nullptr, &showModelWindow_);
+			// 閉じたパズル画面もWindowsメニューから個別に開き直せます。
+			ImGui::MenuItem("Light Reflection Puzzle", nullptr, &showLightPuzzleWindow_);
+			ImGui::MenuItem("Stage Player", nullptr, &showStagePlayerWindow_);
+			ImGui::MenuItem("Stage Lighting", nullptr, &showStageLightingWindow_);
+			ImGui::TextDisabled("Stage Player / Lighting: Stage Edit View");
 			ImGui::Separator();
 			ImGui::MenuItem("ImGui Demo", nullptr, &showDemoWindow_);
 			ImGui::EndMenu();
@@ -192,60 +424,21 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 				ResetLayoutToDefault();
 			}
 			ImGui::EndMenu();
-	}
-	ImGui::TextDisabled("Scene: %s", sceneName);
-	ImGui::SameLine();
-	if (stageSelectionId_ >= 1 && stageSelectionId_ <= 5) {
-		ImGui::TextDisabled("Map: Stage %d", stageSelectionId_);
+		}
+		ImGui::TextDisabled("Scene: %s", sceneName);
 		ImGui::SameLine();
-	}
-	ImGui::TextDisabled("FPS: %.1f", ImGui::GetIO().Framerate);
-	ImGui::EndMenuBar();
-	}
-
-	const ImGuiID dockspaceId = ImGui::GetID("MainDockspaceV10");
-	ImGuiDockNode* dockNode = ImGui::DockBuilderGetNode(dockspaceId);
-	const bool hasUsableViewport = viewport->WorkSize.x >= 640.0f && viewport->WorkSize.y >= 360.0f;
-	const bool hasTinySavedLayout =
-		dockNode != nullptr && (dockNode->Size.x < 128.0f || dockNode->Size.y < 128.0f);
-	if (hasUsableViewport && (resetDockLayout_ || dockNode == nullptr || hasTinySavedLayout)) {
-		BuildDefaultDockLayout(dockspaceId);
-		resetDockLayout_ = false;
-	}
-	ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), ImGuiDockNodeFlags_PassthruCentralNode);
-
-	if (showGameView_) {
-		GameViewWindow();
-	}
-	if (showEditView_) {
-		EditViewWindow();
-	}
-
-	const std::string currentSceneName = sceneName ? sceneName : "";
-	if (showModelWindow_ && IsGameViewActive()) {
-		if (inspectorDockId_ != 0) {
-			ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
+		if (stageSelectionId_ >= 1 && stageSelectionId_ <= 5) {
+			ImGui::TextDisabled("Map: Stage %d", stageSelectionId_);
+			ImGui::SameLine();
 		}
-		ImGui::Begin("Inspector", &showModelWindow_);
-		ImGui::TextUnformatted("Game View");
-		ImGui::Separator();
-		ImGui::TextWrapped("Scene editing is locked. Switch to Edit View to select or transform objects.");
-		ImGui::End();
-	} else if (showModelWindow_ &&
-		currentSceneName != "Debug" &&
-		currentSceneName != "Stage1" &&
-		currentSceneName != "Title") {
-		if (inspectorDockId_ != 0) {
-			ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
-		}
-		ImGui::Begin("Inspector", &showModelWindow_);
-		ImGui::TextDisabled("Scene-specific controls are shown below when available.");
-		ImGui::Separator();
-		ImGui::End();
+		ImGui::TextDisabled("FPS: %.1f", ImGui::GetIO().Framerate);
+		ImGui::EndMenuBar();
 	}
-	if (showSceneWindow_) {
-		SceneWindow(sceneName);
-	}
+}
+
+// FPS・撮影・Post Effectを既存の順番で表示し、Dockの組み立てから分離します。
+void ImGuiManager::DrawTopToolsWindow()
+{
 	if (ImGui::Begin("Top Tools")) {
 		const ImGuiTableFlags tableFlags =
 			ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_BordersInnerV;
@@ -278,173 +471,7 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 			Engine::CaptureManager::GetInstance()->DrawImGui();
 
 			ImGui::TableSetColumnIndex(2);
-			ImGui::TextUnformatted("Post Effect");
-			bool isGrayscale = PostEffect::GetInstance()->IsGrayscale();
-			bool isSepia = PostEffect::GetInstance()->IsSepia();
-			bool isVignette = PostEffect::GetInstance()->IsVignette();
-			bool isSmoothing = PostEffect::GetInstance()->IsSmoothing();
-			bool isGaussianFilter = PostEffect::GetInstance()->IsGaussianFilter();
-			bool isRadialBlur = PostEffect::GetInstance()->IsRadialBlur();
-			bool isDissolve = PostEffect::GetInstance()->IsDissolve();
-			bool isRandomNoise = PostEffect::GetInstance()->IsRandomNoise();
-			bool isLuminanceBasedOutline = PostEffect::GetInstance()->IsLuminanceBasedOutline();
-			bool isDepthBasedOutline = PostEffect::GetInstance()->IsDepthBasedOutline();
-			if (ImGui::Checkbox("Gray", &isGrayscale) && isGrayscale) {
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Sepia", &isSepia) && isSepia) {
-				isGrayscale = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Vignette", &isVignette) && isVignette) {
-				isGrayscale = false;
-				isSepia = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Smoothing", &isSmoothing) && isSmoothing) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Gaussian", &isGaussianFilter) && isGaussianFilter) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Radial Blur", &isRadialBlur) && isRadialBlur) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			if (ImGui::Checkbox("Dissolve", &isDissolve) && isDissolve) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isRandomNoise = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Random Noise", &isRandomNoise) && isRandomNoise) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Outline", &isLuminanceBasedOutline) && isLuminanceBasedOutline) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isDepthBasedOutline = false;
-			}
-			ImGui::SameLine();
-			if (ImGui::Checkbox("Depth Outline", &isDepthBasedOutline) && isDepthBasedOutline) {
-				isGrayscale = false;
-				isSepia = false;
-				isVignette = false;
-				isSmoothing = false;
-				isGaussianFilter = false;
-				isRadialBlur = false;
-				isDissolve = false;
-				isLuminanceBasedOutline = false;
-			}
-			if (isGrayscale || isSepia || isVignette || isSmoothing || isGaussianFilter || isRadialBlur || isLuminanceBasedOutline || isDepthBasedOutline) {
-				isDissolve = false;
-				isRandomNoise = false;
-			}
-			PostEffect::GetInstance()->SetGrayscale(isGrayscale);
-			PostEffect::GetInstance()->SetSepia(isSepia);
-			PostEffect::GetInstance()->SetVignette(isVignette);
-			PostEffect::GetInstance()->SetSmoothing(isSmoothing);
-			PostEffect::GetInstance()->SetGaussianFilter(isGaussianFilter);
-			PostEffect::GetInstance()->SetRadialBlur(isRadialBlur);
-			PostEffect::GetInstance()->SetDissolve(isDissolve);
-			PostEffect::GetInstance()->SetRandomNoise(isRandomNoise);
-			PostEffect::GetInstance()->SetLuminanceBasedOutline(isLuminanceBasedOutline);
-			PostEffect::GetInstance()->SetDepthBasedOutline(isDepthBasedOutline);
-			if (isDissolve) {
-				int dissolveMask = static_cast<int>(PostEffect::GetInstance()->GetDissolveMask());
-				const char* dissolveMaskItems[] = { "Noise0", "Noise1" };
-				if (ImGui::Combo("Dissolve Mask", &dissolveMask, dissolveMaskItems, _countof(dissolveMaskItems))) {
-					PostEffect::GetInstance()->SetDissolveMask(static_cast<PostEffect::DissolveMask>(dissolveMask));
-				}
-				bool isDissolveEdge = PostEffect::GetInstance()->IsDissolveEdge();
-				if (ImGui::Checkbox("Dissolve Edge", &isDissolveEdge)) {
-					PostEffect::GetInstance()->SetDissolveEdge(isDissolveEdge);
-				}
-				float dissolveThreshold = PostEffect::GetInstance()->GetDissolveThreshold();
-				float dissolveEdgeWidth = PostEffect::GetInstance()->GetDissolveEdgeWidth();
-				float dissolveEdgeColor[3]{};
-				PostEffect::GetInstance()->GetDissolveEdgeColor(dissolveEdgeColor[0], dissolveEdgeColor[1], dissolveEdgeColor[2]);
-				if (ImGui::SliderFloat("Dissolve Threshold", &dissolveThreshold, 0.0f, 1.0f)) {
-					PostEffect::GetInstance()->SetDissolveThreshold(dissolveThreshold);
-				}
-				if (isDissolveEdge) {
-					if (ImGui::SliderFloat("Dissolve Edge Width", &dissolveEdgeWidth, 0.001f, 0.2f)) {
-						PostEffect::GetInstance()->SetDissolveEdgeWidth(dissolveEdgeWidth);
-					}
-					if (ImGui::ColorEdit3("Dissolve Edge Color", dissolveEdgeColor)) {
-						PostEffect::GetInstance()->SetDissolveEdgeColor(dissolveEdgeColor[0], dissolveEdgeColor[1], dissolveEdgeColor[2]);
-					}
-				}
-			}
-			if (isRandomNoise) {
-				float randomNoiseIntensity = PostEffect::GetInstance()->GetRandomNoiseIntensity();
-				if (ImGui::SliderFloat("Random Noise Intensity", &randomNoiseIntensity, 0.0f, 1.0f)) {
-					PostEffect::GetInstance()->SetRandomNoiseIntensity(randomNoiseIntensity);
-				}
-			}
+			DrawPostEffectControls();
 			Engine::ParticleManager* particleManager = Engine::ParticleManager::GetInstance();
 			bool particlesReturning = particleManager->IsReturning();
 			if (ImGui::Checkbox("Particle return##TopTools", &particlesReturning)) {
@@ -456,29 +483,97 @@ void ImGuiManager::BeginDockSpace(const char* sceneName)
 	}
 	ImGui::End();
 
-	if (IsGameViewActive()) {
-		RuntimeMonitorWindow(sceneName);
-	} else if (currentSceneName != "Debug" &&
-		currentSceneName != "Title" &&
-		currentSceneName != "Stage1") {
-		if (ImGui::Begin("Model Shelf")) {
-			ImGui::TextUnformatted("Edit View Model Shelf");
-			ImGui::Separator();
-			ImGui::TextWrapped("This scene has not registered a resource shelf yet.");
-			if (Engine::SceneManager::GetInstance()->GetCurrentSceneName() != "DEBUG") {
-				if (ImGui::Button("Go to Debug")) {
-					Engine::SceneManager::GetInstance()->ChangeScene("DEBUG");
+}
+
+// Post Effectの選択と各調整値を同じ場所で扱い、他のTop Toolsから独立させます。
+void ImGuiManager::DrawPostEffectControls()
+{
+	ImGui::TextUnformatted("Post Effect");
+	bool isGrayscale = PostEffect::GetInstance()->IsGrayscale();
+	bool isSepia = PostEffect::GetInstance()->IsSepia();
+	bool isVignette = PostEffect::GetInstance()->IsVignette();
+	bool isSmoothing = PostEffect::GetInstance()->IsSmoothing();
+	bool isGaussianFilter = PostEffect::GetInstance()->IsGaussianFilter();
+	bool isRadialBlur = PostEffect::GetInstance()->IsRadialBlur();
+	bool isDissolve = PostEffect::GetInstance()->IsDissolve();
+	bool isRandomNoise = PostEffect::GetInstance()->IsRandomNoise();
+	bool isLuminanceBasedOutline = PostEffect::GetInstance()->IsLuminanceBasedOutline();
+	bool isDepthBasedOutline = PostEffect::GetInstance()->IsDepthBasedOutline();
+	// 選択肢を一覧で管理し、効果を有効にした時だけ他の効果を解除する。
+	struct PostEffectChoice {
+		const char* label;
+		bool* enabled;
+		bool sameLine;
+	};
+	PostEffectChoice choices[] = {
+		{ "Gray", &isGrayscale, false },
+		{ "Sepia", &isSepia, true },
+		{ "Vignette", &isVignette, true },
+		{ "Smoothing", &isSmoothing, true },
+		{ "Gaussian", &isGaussianFilter, true },
+		{ "Radial Blur", &isRadialBlur, true },
+		{ "Dissolve", &isDissolve, false },
+		{ "Random Noise", &isRandomNoise, true },
+		{ "Outline", &isLuminanceBasedOutline, true },
+		{ "Depth Outline", &isDepthBasedOutline, true },
+	};
+	for (const auto& choice : choices) {
+		if (choice.sameLine) {
+			ImGui::SameLine();
+		}
+		if (ImGui::Checkbox(choice.label, choice.enabled) && *choice.enabled) {
+			for (const auto& other : choices) {
+				if (other.enabled != choice.enabled) {
+					*other.enabled = false;
 				}
 			}
-			ImGui::SameLine();
-			if (ImGui::Button("Reset Dock Layout")) {
-				ResetLayoutToDefault();
+		}
+	}
+	if (isGrayscale || isSepia || isVignette || isSmoothing || isGaussianFilter || isRadialBlur || isLuminanceBasedOutline || isDepthBasedOutline) {
+		isDissolve = false;
+		isRandomNoise = false;
+	}
+	PostEffect::GetInstance()->SetGrayscale(isGrayscale);
+	PostEffect::GetInstance()->SetSepia(isSepia);
+	PostEffect::GetInstance()->SetVignette(isVignette);
+	PostEffect::GetInstance()->SetSmoothing(isSmoothing);
+	PostEffect::GetInstance()->SetGaussianFilter(isGaussianFilter);
+	PostEffect::GetInstance()->SetRadialBlur(isRadialBlur);
+	PostEffect::GetInstance()->SetDissolve(isDissolve);
+	PostEffect::GetInstance()->SetRandomNoise(isRandomNoise);
+	PostEffect::GetInstance()->SetLuminanceBasedOutline(isLuminanceBasedOutline);
+	PostEffect::GetInstance()->SetDepthBasedOutline(isDepthBasedOutline);
+	if (isDissolve) {
+		int dissolveMask = static_cast<int>(PostEffect::GetInstance()->GetDissolveMask());
+		const char* dissolveMaskItems[] = { "Noise0", "Noise1" };
+		if (ImGui::Combo("Dissolve Mask", &dissolveMask, dissolveMaskItems, _countof(dissolveMaskItems))) {
+			PostEffect::GetInstance()->SetDissolveMask(static_cast<PostEffect::DissolveMask>(dissolveMask));
+		}
+		bool isDissolveEdge = PostEffect::GetInstance()->IsDissolveEdge();
+		if (ImGui::Checkbox("Dissolve Edge", &isDissolveEdge)) {
+			PostEffect::GetInstance()->SetDissolveEdge(isDissolveEdge);
+		}
+		float dissolveThreshold = PostEffect::GetInstance()->GetDissolveThreshold();
+		float dissolveEdgeWidth = PostEffect::GetInstance()->GetDissolveEdgeWidth();
+		float dissolveEdgeColor[3]{};
+		PostEffect::GetInstance()->GetDissolveEdgeColor(dissolveEdgeColor[0], dissolveEdgeColor[1], dissolveEdgeColor[2]);
+		if (ImGui::SliderFloat("Dissolve Threshold", &dissolveThreshold, 0.0f, 1.0f)) {
+			PostEffect::GetInstance()->SetDissolveThreshold(dissolveThreshold);
+		}
+		if (isDissolveEdge) {
+			if (ImGui::SliderFloat("Dissolve Edge Width", &dissolveEdgeWidth, 0.001f, 0.2f)) {
+				PostEffect::GetInstance()->SetDissolveEdgeWidth(dissolveEdgeWidth);
+			}
+			if (ImGui::ColorEdit3("Dissolve Edge Color", dissolveEdgeColor)) {
+				PostEffect::GetInstance()->SetDissolveEdgeColor(dissolveEdgeColor[0], dissolveEdgeColor[1], dissolveEdgeColor[2]);
 			}
 		}
-		ImGui::End();
 	}
-	if (showDemoWindow_) {
-		ImGui::ShowDemoWindow(&showDemoWindow_);
+	if (isRandomNoise) {
+		float randomNoiseIntensity = PostEffect::GetInstance()->GetRandomNoiseIntensity();
+		if (ImGui::SliderFloat("Random Noise Intensity", &randomNoiseIntensity, 0.0f, 1.0f)) {
+			PostEffect::GetInstance()->SetRandomNoiseIntensity(randomNoiseIntensity);
+		}
 	}
 }
 
@@ -490,9 +585,14 @@ void ImGuiManager::ResetLayoutToDefault()
 	showFpsWindow_ = true;
 	showSpriteWindow_ = true;
 	showModelWindow_ = true;
+	showLightPuzzleWindow_ = true;
+	showStagePlayerWindow_ = true;
+	showStageLightingWindow_ = true;
 	showParticleWindow_ = true;
 	showCameraWindow_ = true;
 	showDemoWindow_ = false;
+	// レイアウトを初期状態へ戻した時も、最初にInspectorを選びます。
+	selectInspectorTab_ = true;
 	resetDockLayout_ = true;
 }
 
@@ -506,7 +606,13 @@ void ImGuiManager::BuildDefaultDockLayout(ImGuiID dockspaceId)
 	ImGuiID centerId = dockspaceId;
 	const ImGuiID leftId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Left, 0.20f, nullptr, &centerId);
 	const ImGuiID bottomId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Down, 0.39f, nullptr, &centerId);
-	const ImGuiID topId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Up, 0.18f, nullptr, &centerId);
+	// 撮影と画面効果の主要操作を隠さないよう、残り高さに対する必要な割合を求めます。
+	const float availableTopHeight = (std::max)(viewport->WorkSize.y * 0.61f, 1.0f);
+	const float desiredTopHeight = ImGui::GetFrameHeightWithSpacing() * 4.0f +
+		ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().WindowPadding.y * 2.0f +
+		ImGui::GetFrameHeight();
+	const float topRatio = std::clamp(desiredTopHeight / availableTopHeight, 0.18f, 0.40f);
+	const ImGuiID topId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Up, topRatio, nullptr, &centerId);
 	const ImGuiID rightId = ImGui::DockBuilderSplitNode(centerId, ImGuiDir_Right, 0.40f, nullptr, &centerId);
 	inspectorDockId_ = rightId;
 
@@ -652,13 +758,45 @@ void ImGuiManager::SceneWindow(const char* sceneName)
 	}
 
 	if (ImGui::Button("Restart Current Scene")) {
-		sceneManager->RestartCurrentScene();
+		// Edit Viewからの再開始に成功した時だけ、通常操作できるGame Viewへ戻します。
+		const bool wasEditing = IsEditViewActive();
+		if (sceneManager->RestartCurrentScene() && wasEditing) {
+			showGameView_ = true;
+			activeSceneViewMode_ = SceneViewMode::Game;
+			requestGameViewFocus_ = true;
+		}
 	}
+	// 通常の監視と全件強制Reloadを区別し、強制操作はフレームごとに分けて進めます。
+	Engine::ModelManager* modelManager = Engine::ModelManager::GetInstance();
+	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
+	const bool reloadInProgress = modelManager->IsReloadQueued() || textureManager->IsReloadQueued();
+	ImGui::BeginDisabled(reloadInProgress);
 	if (ImGui::Button("Reload Loaded Model / Texture")) {
-		Engine::ModelManager::GetInstance()->ReloadAllLoadedModels();
-		Engine::TextureManager::GetInstance()->ReloadAllLoadedTextures();
+		const bool modelAccepted = modelManager->RequestReloadAllLoadedModels();
+		const bool textureAccepted = textureManager->RequestReloadAllLoadedTextures();
+		hasReloadRequest_ = true;
+		reloadRequestRejected_ = !modelAccepted || !textureAccepted;
 	}
-	ImGui::TextDisabled("Reload keeps the current Scene and replaces loaded model / PNG / DDS data.");
+	ImGui::EndDisabled();
+	if (ImGui::IsItemHovered()) {
+		ImGui::SetTooltip("Reloads loaded models and textures over multiple frames.");
+	}
+	ImGui::TextWrapped("Changed files reload automatically. This button reloads all loaded assets over multiple frames.");
+	if (hasReloadRequest_) {
+		ImGui::Text("Models: %zu / %zu   Textures: %zu / %zu",
+			modelManager->GetReloadCompletedCount(), modelManager->GetReloadTotalCount(),
+			textureManager->GetReloadCompletedCount(), textureManager->GetReloadTotalCount());
+		const size_t failures = modelManager->GetReloadFailureCount() + textureManager->GetReloadFailureCount();
+		if (reloadRequestRejected_ || failures > 0) {
+			ImGui::TextWrapped("Reload request incomplete or failed: %zu files. Previous assets were kept.", failures);
+		} else if (modelManager->IsReloadQueued() || textureManager->IsReloadQueued()) {
+			ImGui::TextUnformatted("Reloading...");
+		} else if (reloadInteractionBlocked_) {
+			ImGui::TextUnformatted("Waiting for frame time to stabilize...");
+		} else {
+			ImGui::TextUnformatted("Reload complete.");
+		}
+	}
 	ImGui::EndDisabled();
 
 	if (sceneManager->HasPendingScene()) {

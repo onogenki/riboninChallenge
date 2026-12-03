@@ -38,6 +38,20 @@ public:
 	bool AddEventPair(const Context& context);
 	bool AddCameraArea(const Context& context);
 	bool AddPathBox(const Context& context);
+	// 固定の危険Lightを追加し、始点・終点を同じStage JSONで編集します。
+	bool AddStaticLight(const Context& context);
+	// 従来の配置を保ったまま、動くLightを種類ごとに追加します。
+	bool AddMovingLight(const Context& context, int kind);
+	// 中間地点と鏡の復帰先を一組で追加し、欠けた途中状態を反映しません。
+	bool AddCheckpoint(const Context& context, int mirrorCount);
+	// 中間地点を移す時、所属する鏡の復帰位置も相対位置を保って移します。
+	static void MoveCheckpointMirrorPositions(LevelLoader::LevelData& data, const std::string& checkpointName, const Vector3& delta);
+	// 鏡２を通常の初期位置に追加し、中間地点側は別途指定します。
+	bool AddCarryMirrorTwo(const Context& context);
+	// 鏡２の開始配置だけを外し、中間地点の復帰先を維持します。
+	bool RemoveCarryMirrorTwo(const Context& context);
+	// 選択した中間地点の鏡Bの復帰位置だけを追加・削除します。
+	bool SetCheckpointMirrorTwo(const Context& context, bool enabled);
 	// 選択中のEditor追加モデルだけを改名し、失敗した再構築では旧名へ戻します。
 	bool RenameSelectedObject(const Context& context, const std::string& requestedName);
 	// 選択中の通常モデルへBOX判定を付け、反映失敗時には元のデータへ戻します。
@@ -62,6 +76,9 @@ private:
 		LevelLoader::ObjectData objectData,
 		const std::string& successMessage,
 		const std::string& failureMessage);
+	// 複数Objectの変更を一度に反映し、失敗時はデータと選択を元に戻します。
+	bool CommitObjectGroup(const Context& context, std::vector<LevelLoader::ObjectData> objects,
+		int selectedIndex, const std::string& successMessage);
 	// 現在のStageで使うresources一覧と選択状態です。
 	SceneEditor::ShelfState shelfState_{};
 };

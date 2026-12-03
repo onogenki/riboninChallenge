@@ -22,10 +22,9 @@ public:
 
 	// Scene切替中も死亡したStage IDを失わないよう、次のやり直し先だけ保持します。
 	static void SetRetryStageId(int stageId);
-	static int GetRetryStageId() { return retryStageId_; }
+	static int GetRetryStageId();
 
 private:
-	static int retryStageId_;
 	std::unique_ptr<Engine::CameraManager> cameraManager_;
 	std::unique_ptr<Engine::Camera> mainCamera_;
 	std::unique_ptr<Engine::SkyBox> skyBox_;

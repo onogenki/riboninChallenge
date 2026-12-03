@@ -4,6 +4,18 @@
 #include "StageLightWarning.h"
 #include <algorithm>
 
+// 死亡回数からGame Overの判定に使う残りHPを求めます。
+int StageLightDeath::GetRemainingHp() const
+{
+	return std::clamp(kMaximumHp - deathCount_, 0, kMaximumHp);
+}
+
+// 上昇中は接触前の数字を保ち、三回目もScene切替まで1を表示します。
+int StageLightDeath::GetDisplayedHp() const
+{
+	return std::clamp(GetRemainingHp() + (isPlaying_ ? 1 : 0), 1, kMaximumHp);
+}
+
 // 別Stageの死亡回数や途中の透明化を、新しいStageへ引き継がないようにします。
 void StageLightDeath::Reset()
 {
@@ -25,6 +37,15 @@ void StageLightDeath::Begin(Player& player, StageLightWarning& warning)
 	startPosition_ = player.GetPosition();
 	warning.BeginDeath();
 	player.SetMirrorGuardMode(false);
+}
+
+// 床や壁を通り抜けて落下した場合も、通常と同じHP・復帰処理へ渡します。
+bool StageLightDeath::BeginIfFallen(Player& player, StageLightWarning& warning)
+{
+	constexpr float kFallDeathY = -10.0f;
+	if (isPlaying_ || player.GetPosition().y > kFallDeathY) { return false; }
+	Begin(player, warning);
+	return true;
 }
 
 // 従来と同じ一秒の間に上昇・透明化・反射光を更新し、復帰判断はStageへ返します。

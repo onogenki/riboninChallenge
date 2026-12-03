@@ -32,6 +32,7 @@ public:
 		Player* player = nullptr;
 		const StageLightPuzzle* lightPuzzle = nullptr;
 		const StageHazardLights* hazardLights = nullptr;
+		const std::vector<std::unique_ptr<CarryableMirror>>* additionalCarryableMirrors = nullptr;
 	};
 
 	// 一フレームに一枚だけ鏡を選び、反射Textureを更新します。

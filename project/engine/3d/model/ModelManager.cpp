@@ -25,6 +25,9 @@ void ModelManager::Finalize()
 {
 	// Modelが借りるModelCommonを残したまま、先に各Modelを解放します。
 	models_.clear();
+	reloadQueue_.clear();
+	reloadIndex_ = 0;
+	reloadFailureCount_ = 0;
 	modelWriteTimes_.clear();
 	modelCommon_.reset();
 }
@@ -60,6 +63,20 @@ bool ModelManager::LoadModel(const std::string& fileName)
 void ModelManager::UpdateHotReload()
 {
 	if (!modelCommon_) {
+		return;
+	}
+	// 強制Reload中は一つずつ処理し、同じモデルの通常監視を重ねません。
+	if (IsReloadQueued()) {
+		const std::string& fileName = reloadQueue_[reloadIndex_];
+		const auto found = models_.find(fileName);
+		if (found == models_.end() || !found->second || !ReloadModel(fileName, *found->second)) {
+			++reloadFailureCount_;
+		} else {
+			std::error_code error;
+			const auto writeTime = std::filesystem::last_write_time(std::filesystem::path("resources") / fileName, error);
+			if (!error) { modelWriteTimes_[fileName] = writeTime; }
+		}
+		++reloadIndex_;
 		return;
 	}
 
@@ -112,6 +129,17 @@ void ModelManager::ReloadAllLoadedModels()
 	}
 }
 
+// 登録済みの名前を取り、描画を止めずに後続フレームへ再読込を分散します。
+bool ModelManager::RequestReloadAllLoadedModels()
+{
+	if (IsReloadQueued() || !modelCommon_) { return false; }
+	reloadQueue_.clear();
+	reloadQueue_.reserve(models_.size());
+	for (const auto& [fileName, model] : models_) { if (model) { reloadQueue_.push_back(fileName); } }
+	reloadIndex_ = 0;
+	reloadFailureCount_ = 0;
+	return true;
+}
 // 読込成功後、古い頂点・材質をGPUが読み終えてから同じModelへ中身を移します。
 bool ModelManager::ReloadModel(const std::string& fileName, Model& model)
 {

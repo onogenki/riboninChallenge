@@ -21,8 +21,19 @@ Enemy* EnemyManager::Spawn(const Enemy::SpawnData& spawnData)
 	}
 
 	Enemy* spawnedEnemy = enemy.get();
-	enemies_.push_back(std::move(enemy));
+	Add(std::move(enemy));
 	return spawnedEnemy;
+}
+
+// 生成済みの異なる敵も同じ所有一覧へ入れ、削除の責任をManagerにまとめます。
+BaseEnemy* EnemyManager::Add(std::unique_ptr<BaseEnemy> enemy)
+{
+	if (!enemy) {
+		return nullptr;
+	}
+	BaseEnemy* added = enemy.get();
+	enemies_.push_back(std::move(enemy));
+	return added;
 }
 
 // 通常のEnemyを、Stage側が細かいSpawnDataを組み立てずに一体生成します。
@@ -54,7 +65,7 @@ std::vector<Enemy*> EnemyManager::SpawnAll(const std::vector<Enemy::SpawnData>& 
 // 所有している全Enemyを、Sceneが作った共通の描画Contextで更新します。
 void EnemyManager::Update(const Object3dRenderContext& renderContext)
 {
-	for (const std::unique_ptr<Enemy>& enemy : enemies_) {
+	for (const std::unique_ptr<BaseEnemy>& enemy : enemies_) {
 		if (enemy) {
 			enemy->Update(renderContext);
 		}
@@ -64,7 +75,7 @@ void EnemyManager::Update(const Object3dRenderContext& renderContext)
 // 所有している全Enemyを生成順に描画します。
 void EnemyManager::Draw() const
 {
-	for (const std::unique_ptr<Enemy>& enemy : enemies_) {
+	for (const std::unique_ptr<BaseEnemy>& enemy : enemies_) {
 		if (enemy) {
 			enemy->Draw();
 		}
@@ -80,11 +91,23 @@ void EnemyManager::Clear()
 // 生成順のEnemyを返し、範囲外アクセスをnullptrで安全に知らせます。
 Enemy* EnemyManager::GetEnemy(size_t index)
 {
-	return index < enemies_.size() ? enemies_[index].get() : nullptr;
+	return dynamic_cast<Enemy*>(GetBaseEnemy(index));
 }
 
 // constな呼び出し元向けに、生成順のEnemyを返します。
 const Enemy* EnemyManager::GetEnemy(size_t index) const
+{
+	return dynamic_cast<const Enemy*>(GetBaseEnemy(index));
+}
+
+// 実際の派生型に関係なく、Managerが所有する敵だけを借ります。
+BaseEnemy* EnemyManager::GetBaseEnemy(size_t index)
+{
+	return index < enemies_.size() ? enemies_[index].get() : nullptr;
+}
+
+// constなManagerからも、敵の種類に依存しない読み取りができます。
+const BaseEnemy* EnemyManager::GetBaseEnemy(size_t index) const
 {
 	return index < enemies_.size() ? enemies_[index].get() : nullptr;
 }

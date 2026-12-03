@@ -8,7 +8,7 @@ namespace Engine { class Camera; }
 namespace Engine { class SkyBox; }
 class StageClearOverlay;
 
-// 共通の夜空にクリア案内を表示し、BackspaceでStageSelectへ戻します。
+// 共通の夜空にクリア案内を表示し、Enterで再挑戦、SpaceでStageSelectへ戻します。
 class StageClearScene : public BaseScene
 {
 public:

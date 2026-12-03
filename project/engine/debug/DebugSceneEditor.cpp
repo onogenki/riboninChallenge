@@ -94,6 +94,8 @@ void DebugSceneEditor::DrawInspector(Context& context)
 		}
 	};
 	options.drawExtraTabs = [&context]() {
+		// Inspectorの編集は一時値で受け、選択IDの所有者へ明示的に戻します。
+		Ecs::Entity selectedEntity = context.entityRegistry->GetSelectedEntity();
 		DebugInspectorTabs::Draw({
 			context.emitterTransform,
 			context.emitterCircle,
@@ -103,8 +105,9 @@ void DebugSceneEditor::DrawInspector(Context& context)
 			context.particleEffectPosition,
 			context.cameraManager,
 			&context.entityRegistry->GetWorld(),
-			&context.entityRegistry->GetSelectedEntity(),
+			&selectedEntity,
 		});
+		context.entityRegistry->SetSelectedEntity(selectedEntity);
 	};
 	SceneEditor::DrawInspector(options);
 	if (inspectorForceDockFrames_ > 0) {

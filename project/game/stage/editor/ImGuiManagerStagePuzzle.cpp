@@ -10,11 +10,12 @@ bool ImGuiManager::StageLightingWindow(LevelLoader::LightingData& lighting)
 {
 	bool isChanged = false;
 #ifdef USE_IMGUI
+	if (!showStageLightingWindow_) { return false; }
 	if (inspectorDockId_ != 0) {
 		// 古いレイアウトに浮動位置が残っていても、ほかのStage編集タブを覆わないようにします。
 		ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
 	}
-	if (!ImGui::Begin("Stage Lighting")) {
+	if (!ImGui::Begin("Stage Lighting", &showStageLightingWindow_)) {
 		ImGui::End();
 		return false;
 	}
@@ -68,13 +69,7 @@ bool ImGuiManager::MirrorDebugWindow(
 	bool hasReflectionCapture)
 {
 #ifdef USE_IMGUI
-	if (inspectorDockId_ != 0) {
-		ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
-	}
-	if (!ImGui::Begin("Inspector", &showModelWindow_)) {
-		ImGui::End();
-		return false;
-	}
+	if (!BeginInspectorWindow(true)) { return false; }
 
 	// 鏡の詳細を必要な時だけ開き、通常の配置物一覧を画面下へ押し出しません。
 	if (!ImGui::CollapsingHeader("Planar Reflection Mirror")) {
@@ -146,10 +141,18 @@ bool ImGuiManager::LightPuzzleDebugWindow(
 	float doorOpenAmount)
 {
 #ifdef USE_IMGUI
+	if (!showLightPuzzleWindow_) { return false; }
+	// Sceneで初めて現れるパズルタブのドッキング後に、Inspectorの初期選択を確定します。
+	if (!lightPuzzleSeenForScene_) {
+		lightPuzzleSeenForScene_ = true;
+		selectInspectorTab_ = true;
+		waitForInitialPuzzleDock_ = true;
+	}
 	if (inspectorDockId_ != 0) {
 		ImGui::SetNextWindowDockID(inspectorDockId_, ImGuiCond_Always);
 	}
-	if (!ImGui::Begin("Light Reflection Puzzle", &showModelWindow_)) {
+	// パズル画面の閉じる操作は、Inspectorの表示状態を変更しません。
+	if (!ImGui::Begin("Light Reflection Puzzle", &showLightPuzzleWindow_)) {
 		ImGui::End();
 		return false;
 	}

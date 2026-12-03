@@ -45,6 +45,8 @@ public:
 		const std::vector<std::unique_ptr<FixedMirror>>* fixedMirrors = nullptr;
 		FixedMirror* mirrorFloor = nullptr;
 		CarryableMirror* carryableMirror = nullptr;
+		// JSONの名前に対応する手持ち鏡を借ります。
+		std::function<CarryableMirror*(const std::string&)> findCarryableMirror;
 		StageMapRuntime* mapRuntime = nullptr;
 		const StageCameraEvents* stageCameraEvents = nullptr;
 		// 再構築・保存・再読込はStage1の責任なので、必要な操作だけを受け取ります。

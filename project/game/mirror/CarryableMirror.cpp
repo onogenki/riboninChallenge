@@ -4,10 +4,29 @@
 #include "MyMath.h"
 #include "Object3dCommon.h"
 #include "Object3dFactory.h"
+#include "Object3dRenderContext.h"
 #include <algorithm>
 #include <cmath>
 
 using namespace MyMath;
+
+// 描画用の設定だけを所有モデルへ渡し、鏡の座標とColliderを守ります。
+void CarryableMirror::PrepareRender(const Object3dRenderContext& context)
+{
+	context.UpdateObject(object_);
+}
+
+// 通常Cameraと反射Cameraの描画順をRendererが切り替えられるようにします。
+void CarryableMirror::UpdateCameraForDraw(Engine::Camera* camera)
+{
+	object_.UpdateCameraForDraw(camera);
+}
+
+// 手持ち鏡の通常モデルを、所有権を渡さず描画します。
+void CarryableMirror::Draw()
+{
+	if (isActive_) { object_.Draw(); }
+}
 
 // Modelと白い板画像をそろえ、欠損時は代替画像の鏡をStageへ渡さないようにします。
 bool CarryableMirror::Initialize(
@@ -20,6 +39,7 @@ bool CarryableMirror::Initialize(
 	width_ = (std::max)(width, 0.1f);
 	height_ = (std::max)(height, 0.1f);
 	startPosition_ = startPosition;
+	hasBeenCarried_ = false;
 	// 値として所有するMirrorモデルも、Factoryの共通初期化経路を使います。
 	if (!Engine::Object3dFactory::InitializeObject(object_, object3dCommon, modelName)) {
 		return false;
@@ -51,18 +71,17 @@ void CarryableMirror::Update(
 {
 	if (interactPressed) {
 		if (isCarried_) {
-			// 横持ちのまま置いても、見た目・Laser反射面・Colliderを同時に縦向きへ戻します。
-			const Vector3 droppedPosition = mirror_.GetCenter();
+			// 置く直前の縦・横・傾きと向きを保持し、見た目と反射面を一致させます。
 			isCarried_ = false;
 			isHorizontalHoldMode_ = false;
 			isHorizontalFacingUp_ = false;
 			horizontalTilt_ = 0.0f;
-			ApplyTransform(droppedPosition, 0.0f, yaw_);
 			wasRightMouseHeld_ = false;
 			rightMouseHoldTime_ = 0.0f;
 		} else {
 			if (CanBePickedUp(playerPosition)) {
 				isCarried_ = true;
+				hasBeenCarried_ = true;
 				aimYawOffset_ = 0.0f;
 				isHorizontalHoldMode_ = false;
 				horizontalTilt_ = 0.0f;
@@ -143,10 +162,15 @@ void CarryableMirror::Update(
 	}
 }
 
+// 置いた鏡の反射面が水平に近い場合、向きを変えずワープだけを禁止します。
+bool CarryableMirror::IsPlacedHorizontally() const
+{
+	return !isCarried_ && std::abs(mirror_.GetNormal().y) > 0.5f;
+}
 // E表示と実際の拾う操作がずれないよう、同じ距離条件を一か所で判定します。
 bool CarryableMirror::CanBePickedUp(const Vector3& playerPosition) const
 {
-	if (isCarried_) {
+	if (!isActive_ || isCarried_) {
 		return false;
 	}
 	const Vector3 difference{
@@ -157,6 +181,22 @@ bool CarryableMirror::CanBePickedUp(const Vector3& playerPosition) const
 	return Length(difference) <= pickupDistance_;
 }
 
+// 鏡の現在地での拾い直しを優先し、開始地点と同時に二つの案内を出さないようにします。
+bool CarryableMirror::CanReturnToStart(const Vector3& playerPosition) const
+{
+	if (!IsAwayFromStart() || CanBePickedUp(playerPosition)) {
+		return false;
+	}
+	return Length(Subtract(playerPosition, startPosition_)) <= pickupDistance_;
+}
+
+// 距離に関係なく呼び戻し先の案内を出せるよう、鏡が初期位置から離れたかを調べます。
+bool CarryableMirror::IsAwayFromStart() const
+{
+	return isActive_ && hasBeenCarried_ && !isCarried_ &&
+		Length(Subtract(mirror_.GetCenter(), startPosition_)) > 0.1f;
+}
+
 void CarryableMirror::SetDroppedPosition(const Vector3& position)
 {
 	if (isCarried_) {
@@ -164,7 +204,8 @@ void CarryableMirror::SetDroppedPosition(const Vector3& position)
 		return;
 	}
 
-	ApplyTransform(position, 0.0f, 3.14159265f);
+	const Vector3 rotation = object_.GetRotate();
+	ApplyTransform(position, rotation.x, rotation.y);
 }
 
 // JSONの開始位置を所持中も保存し、次の復帰時には編集後の正しい位置へ戻します。
@@ -187,11 +228,27 @@ void CarryableMirror::ResetForRespawn()
 	ApplyTransform(startPosition_, 0.0f, 3.14159265f);
 }
 
+// 別Stageには前の鏡の所持履歴を引き継がず、配置と操作状態を初期化します。
+void CarryableMirror::ResetForStage()
+{
+	hasBeenCarried_ = false;
+	ResetForRespawn();
+}
+// 開始時の有無を切り替え、見えない鏡のColliderも残さないようにします。
+void CarryableMirror::SetActive(bool active)
+{
+	if (isActive_ == active) { return; }
+	isActive_ = active;
+	if (!active) { ResetForStage(); }
+	collider_.SetEnabled(active);
+}
+
 void CarryableMirror::SetCarried(bool isCarried)
 {
 	isCarried_ = isCarried;
 	// 持ち直す時は、前回の構え・傾きを残さず通常の縦向きMirrorから始めます。
 	if (isCarried_) {
+		hasBeenCarried_ = true;
 		aimYawOffset_ = 0.0f;
 		isHorizontalHoldMode_ = false;
 		horizontalTilt_ = 0.0f;

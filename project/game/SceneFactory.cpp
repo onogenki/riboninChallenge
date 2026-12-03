@@ -4,10 +4,10 @@
 #include "DebugScene.h"
 #include <utility>
 
-// 従来のTitle・Debug登録を生成時に行い、Scene一覧の先頭と既存APIを保ちます。
+// 本来のTitleとDebugを登録し、通常起動とScene一覧で同じSceneを使います。
 SceneFactory::SceneFactory()
 {
-	RegisterScene("TITLE_ORIGINAL", []() { return std::make_unique<TitleScene>(); });
+	RegisterScene("TITLE", []() { return std::make_unique<TitleScene>(); });
 #ifdef USE_IMGUI
 	RegisterScene("DEBUG", []() { return std::make_unique<DebugScene>(); });
 #endif

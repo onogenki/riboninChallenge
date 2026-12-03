@@ -8,9 +8,18 @@ namespace Engine { class Object3d; }
 namespace Engine { class Object3dCommon; }
 class Object3dRenderContext;
 
+// 種類の異なる敵をManagerが同じ順番で更新・描画するための共通契約です。
+class BaseEnemy
+{
+public:
+	virtual ~BaseEnemy() = default;
+	virtual void Update(const Object3dRenderContext& renderContext) = 0;
+	virtual void Draw() const = 0;
+};
+
 // EnemyManagerが所有する一体分の敵です。見た目と球Colliderを持ち、位置を同期します。
 // 現在は追跡AIや攻撃を持たず、利用側から渡された描画Contextで更新する具象クラスです。
-class Enemy final
+class Enemy final : public BaseEnemy
 {
 public:
 	struct SpawnData
@@ -27,14 +36,14 @@ public:
 
 	// ManagerはEnemyを直接所有するため、前方宣言したObject3dの破棄をEnemy.cppで行います。
 	Enemy();
-	~Enemy();
+	~Enemy() override;
 
 	// モデル・位置・Colliderを作り、一体のEnemyを出現できる状態にします。
 	bool Initialize(Engine::Object3dCommon* object3dCommon, const SpawnData& spawnData);
 	// 利用側から借りた描画Contextで、Enemyの見た目とColliderを更新します。
-	void Update(const Object3dRenderContext& renderContext);
+	void Update(const Object3dRenderContext& renderContext) override;
 	// 更新済みのEnemyモデルを描画します。
-	void Draw() const;
+	void Draw() const override;
 
 	void SetPosition(const Vector3& position);
 	const Vector3& GetPosition() const { return position_; }

@@ -49,6 +49,8 @@ public:
 		const StageLightPuzzle* lightPuzzle = nullptr;
 		const StageHazardLights* hazardLights = nullptr;
 		StageGoal* goal = nullptr;
+		const std::vector<std::unique_ptr<CarryableMirror>>* additionalCarryableMirrors = nullptr;
+		bool drawParticles = false;
 	};
 
 	// 夜空を背景に描いてから、部屋・JSON配置物・鏡・Player・Laserを重ねます。

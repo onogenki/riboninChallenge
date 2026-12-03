@@ -7,6 +7,7 @@
 #include <assimp/scene.h>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <limits>
 
@@ -39,9 +40,12 @@ namespace {
 	}
 }
 
-// resources配下を走査し、読めない画像は登録せずログへ残して素材棚を作ります。
+// resources配下の素材一覧を作り、画像の実読込は棚の表示時に任せます。
 void SceneEditor::ScanResourceShelf(ShelfState& state)
 {
+	// 読込の遅さを調べられるよう、一覧生成にかかった時間を記録します。
+	const auto scanStarted = std::chrono::steady_clock::now();
+	std::chrono::steady_clock::duration modelTime{};
 	state.entries.clear();
 
 	const std::filesystem::path resourceDirectory = "resources";
@@ -94,24 +98,15 @@ void SceneEditor::ScanResourceShelf(ShelfState& state)
 		if (isTextureFile) {
 			shelfEntry.isTexture = true;
 			shelfEntry.textureFilePath = (std::filesystem::path("Resources") / relativePath).generic_string();
-			Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
-			if (!textureManager->LoadTexture(shelfEntry.textureFilePath)) {
-				// 未登録のままSRVや寸法を取得するとDebugのassertやReleaseの例外になるため飛ばします。
-				Logger::Log("SceneEditor: shelf texture load failed: " + shelfEntry.textureFilePath);
-				continue;
-			}
-			shelfEntry.textureSrvIndex = textureManager->GetSrvIndex(shelfEntry.textureFilePath);
-			const DirectX::TexMetadata& metadata = textureManager->GetMetaData(shelfEntry.textureFilePath);
-			shelfEntry.textureSize = {
-				static_cast<float>(metadata.width),
-				static_cast<float>(metadata.height)
-			};
+			// 画像の実読込は棚を開いた時に分割し、ゲーム開始を一括読込で止めません。
 			state.entries.push_back(std::move(shelfEntry));
 			continue;
 		}
 
 		Assimp::Importer importer;
+		const auto modelStarted = std::chrono::steady_clock::now();
 		const aiScene* scene = importer.ReadFile(it->path().string(), aiProcess_Triangulate | aiProcess_GenNormals);
+		modelTime += std::chrono::steady_clock::now() - modelStarted;
 		if (scene) {
 			shelfEntry.hasMesh = scene->HasMeshes();
 			shelfEntry.hasAnimation = scene->mNumAnimations > 0;
@@ -215,4 +210,9 @@ void SceneEditor::ScanResourceShelf(ShelfState& state)
 			state.selectedEntry.clear();
 		}
 	}
+	const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+		std::chrono::steady_clock::now() - scanStarted).count();
+	Logger::Log("SceneEditor: resource shelf scan: " + std::to_string(elapsedMs) +
+		" ms, models: " + std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(modelTime).count()) +
+		" ms, entries: " + std::to_string(state.entries.size()) + ".");
 }

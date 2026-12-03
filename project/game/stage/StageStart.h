@@ -34,6 +34,8 @@ public:
 		const Vector3& gameplayCameraPosition,
 		const Vector3& gameplayCameraRotate,
 		const Settings& settings);
+	// 中間地点からやり直す時、古い開始演出で復帰位置を上書きしないようにします。
+	void Cancel() { isPlaying_ = false; isCameraHandoffPlaying_ = false; }
 	// 演出中のPlayerとCameraを更新し、終了した時はfalseを返します。
 	bool Update(float deltaTime, Player& player, Engine::Camera& camera);
 	// Stage1が通常操作を止めるために、演出中かを返します。

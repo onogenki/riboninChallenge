@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Collision.h"
+#include "StageGimmick.h"
 
 namespace Engine { class DirectXCommon; }
 class FixedMirror;
@@ -9,11 +10,14 @@ class StageHazardLights;
 
 // 光を受けるSwitch・Mirror・Doorの進行状態を担当するStage用ギミックです。
 // LightそのものはStageHazardLightsが所有し、このクラスは受け取った判定結果を使います。
-class StageLightPuzzle
+class StageLightPuzzle : public StageGimmick
 {
 public:
 	StageLightPuzzle();
-	~StageLightPuzzle();
+	~StageLightPuzzle() override;
+	// 更新済みライトを使うため、このギミックはライトの後に呼び出します。
+	void UpdateGimmick(const StageGimmickContext& context) override;
+	void ResetForStage() override { ResetProgress(); }
 
 	// Switch・Doorと動く鏡の配置や判定値です。
 	struct Settings

@@ -191,7 +191,9 @@ public:
 	void SetLightWarning(const Vector3& worldDirection, float strength);
 	// 読込成功時だけこのObjectのTextureを上書きし、失敗時は以前の設定を保ってfalseを返します。
 	bool SetTextureOverride(const std::string& texturePath);
-	void ClearTextureOverride() { textureSrvIndexOverride_ = UINT32_MAX; }
+	// 通常モデルの指定材質だけを変更し、画像や材質が無い時は以前の設定を保ちます。
+	bool SetTextureOverrideForMaterial(const std::string& materialName, const std::string& texturePath);
+	void ClearTextureOverride() { textureSrvIndexOverride_ = UINT32_MAX; textureOverrideMaterialName_.clear(); }
 	// 同じModelを使う全ObjectのTextureを意図的に変更します。個体だけならSetTextureOverrideを使います。
 	void SetSharedModelTexture(const std::string& texturePath);
 
@@ -231,6 +233,8 @@ private:
 	Engine::Model* model_ = nullptr;
 	std::string modelName_;
 	uint32_t textureSrvIndexOverride_ = UINT32_MAX;
+	// 空なら従来どおり全材質、指定時はその材質だけを上書きします。
+	std::string textureOverrideMaterialName_;
 
 	Engine::Camera* camera_ = nullptr;
 

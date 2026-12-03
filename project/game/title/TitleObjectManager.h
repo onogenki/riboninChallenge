@@ -29,8 +29,14 @@ public:
 	bool Initialize(Engine::Object3dCommon* object3dCommon, Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
 	// Titleの最初の画面用に、白背景と仮画像Spriteだけを先に作ります。
 	bool InitializeSprites(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// Spriteを一度描いた後で、監視画面の板と視点移動先の仮床を作ります。
+	// Spriteを一度描いた後で、監視カメラモデルと視点移動先の仮床を作ります。
 	bool InitializeModel(Engine::Object3dCommon* object3dCommon);
+	// 初回の2D描画後に、演出完了時のタイトル名を準備します。
+	bool InitializeFinalTitle(Engine::SpriteCommon* spriteCommon);
+	// 演出完了時だけSceneが描くタイトル名を借ります。
+	Engine::Sprite* GetFinalTitle() const { return finalTitle_.get(); }
+	// タイトル完了後のSpace案内をSceneへ貸します。
+	Engine::Sprite* GetSpacePrompt() const { return spacePrompt_.get(); }
 	// ウィンドウの大きさが変わっても、背景と仮画像を全画面に保ちます。
 	void ResizeTitleSprites();
 	// Factoryでモデルを作り、Titleの配置規則で通常／Animation一覧へ追加します。
@@ -47,20 +53,27 @@ public:
 	// Scene側でGPU完了を待ってから呼び、Spriteとモデルを全て解放します。
 	void Finalize();
 
-	// Editorには変更可能な一覧を貸します。所有権はこのManagerに残ります。
-	std::vector<std::unique_ptr<Engine::Object3d>>& GetNormalObjects() { return normalObjects_; }
-	std::vector<std::unique_ptr<Engine::Object3d>>& GetAnimationObjects() { return animationObjects_; }
-	std::vector<std::unique_ptr<Engine::Sprite>>& GetSprites() { return sprites_; }
+	// 描画側には一覧の構造を変更させず、所有権をManagerに保ちます。
+	const std::vector<std::unique_ptr<Engine::Object3d>>& GetNormalObjects() const { return normalObjects_; }
+	const std::vector<std::unique_ptr<Engine::Object3d>>& GetAnimationObjects() const { return animationObjects_; }
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetSprites() const { return sprites_; }
 	// 初期配置の件数は、Editorの削除対象と追加画像の配置番号に使います。
 	size_t GetBaseNormalObjectCount() const { return baseNormalObjectCount_; }
 	size_t GetBaseAnimationObjectCount() const { return baseAnimationObjectCount_; }
 	size_t GetBaseSpriteCount() const { return baseSpriteCount_; }
 
 private:
+	// 既存Editorの削除・選択処理だけはTitleScene経由で一覧を借ります。
+	friend class TitleScene;
+	std::vector<std::unique_ptr<Engine::Object3d>>& EditNormalObjects() { return normalObjects_; }
+	std::vector<std::unique_ptr<Engine::Object3d>>& EditAnimationObjects() { return animationObjects_; }
+	std::vector<std::unique_ptr<Engine::Sprite>>& EditSprites() { return sprites_; }
 	// 通常モデル、骨付きAnimationモデル、2D画像をそれぞれ所有します。
 	std::vector<std::unique_ptr<Engine::Object3d>> normalObjects_;
 	std::vector<std::unique_ptr<Engine::Object3d>> animationObjects_;
 	std::vector<std::unique_ptr<Engine::Sprite>> sprites_;
+	std::unique_ptr<Engine::Sprite> finalTitle_;
+	std::unique_ptr<Engine::Sprite> spacePrompt_;
 	// Initialize完了時の件数です。ClearAddedで残す先頭要素数を表します。
 	size_t baseNormalObjectCount_ = 0;
 	size_t baseAnimationObjectCount_ = 0;

@@ -15,7 +15,7 @@ void Stage::DrawStageEditorUi()
 	editorContext.isEditViewActive = ImGuiManager::GetInstance()->IsEditViewActive();
 	editorContext.stageId = GetStageId();
 	editorContext.mapFilePath = stageMapRepository_.GetJsonFilePath();
-	editorContext.levelData = stageMapRepository_.GetLevelData();
+	editorContext.levelData = stageMapRepository_.EditLevelData();
 	editorContext.playerPosition = player_ ? player_->GetPosition() : Vector3{};
 	// P0がある時はJSONのPlayerStartを編集しても開始位置へ反映されないため、UIへ優先元を知らせます。
 	editorContext.playerStartFromCsv = std::any_of(
@@ -34,7 +34,15 @@ void Stage::DrawStageEditorUi()
 	editorContext.cameraController = cameraController_.get();
 	editorContext.fixedMirrors = &fixedMirrors_;
 	editorContext.mirrorFloor = mirrorFloor_.get();
-	editorContext.carryableMirror = fixedMirrors_.empty() ? nullptr : carryableMirror_.get();
+	editorContext.carryableMirror = carryableMirror_.get();
+	// 持ち替え後もJSONの名前から正しい一枚を編集対象へ渡します。
+	editorContext.findCarryableMirror = [this](const std::string& name) -> CarryableMirror* {
+		if (name == carryableMirrorName_) { return carryableMirror_.get(); }
+		for (size_t index = 0; index < additionalCarryableMirrorNames_.size(); ++index) {
+			if (name == additionalCarryableMirrorNames_[index]) { return additionalCarryableMirrors_[index].get(); }
+		}
+		return nullptr;
+	};
 	editorContext.mapRuntime = &stageMapRuntime_;
 	editorContext.stageCameraEvents = &stageCameraEvents_;
 	editorContext.applyLevelData = [this](bool rebuildRuntimeObjects)
@@ -71,7 +79,7 @@ void Stage::DrawStagePuzzleDebugUi()
 		mirrorContext.fixedMirror = GetPuzzleMirror();
 		mirrorContext.onMirrorChanged = [this]()
 		{
-			LevelLoader::LevelData* levelData = stageMapRepository_.GetLevelData();
+			LevelLoader::LevelData* levelData = stageMapRepository_.EditLevelData();
 			if (!levelData || !GetPuzzleMirror()) {
 				return;
 			}
@@ -105,7 +113,7 @@ void Stage::DrawStagePuzzleDebugUi()
 	if (StagePuzzleDebugUi::DrawLightPuzzle(lightContext)) {
 		lightPuzzle_.SetSettings(puzzleSettings);
 		// Editorで動かしたSwitchをLevelDataへ戻し、Save Mapで次回も同じ位置にします。
-		if (LevelLoader::LevelData* levelData = stageMapRepository_.GetLevelData()) {
+		if (LevelLoader::LevelData* levelData = stageMapRepository_.EditLevelData()) {
 			if (LevelLoader::ObjectData* switchData =
 				StageMapObjectIndex::FindObjectTypeForEdit(*levelData, "CHARGE_SWITCH")) {
 				switchData->translation = puzzleSettings.chargeSwitchPosition;

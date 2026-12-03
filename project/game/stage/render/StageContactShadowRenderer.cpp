@@ -130,7 +130,7 @@ void StageContactShadowRenderer::Draw(
 		}
 	}
 
-	if (carryableMirror) {
+	if (carryableMirror && carryableMirror->IsActive()) {
 		const OBB& obb = carryableMirror->GetObb();
 		const float bottomY = GetBottomY(obb);
 		// 置いた鏡はColliderの下端が床に少し埋まるため、中心より下の床を探します。

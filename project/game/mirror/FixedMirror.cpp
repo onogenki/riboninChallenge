@@ -5,11 +5,24 @@
 #include "MyMath.h"
 #include "Object3dCommon.h"
 #include "Object3dFactory.h"
+#include "Object3dRenderContext.h"
 #include "SrvManager.h"
 #include <algorithm>
 #include <cmath>
 
 using namespace MyMath;
+
+// 描画用のCameraとLightを所有モデルへ渡し、反射面やColliderは変更しません。
+void FixedMirror::PrepareRender(const Object3dRenderContext& context)
+{
+	context.UpdateObject(object_);
+}
+
+// 反射描画の後に通常Cameraの行列へ戻すために使います。
+void FixedMirror::UpdateCameraForDraw(Engine::Camera* camera)
+{
+	object_.UpdateCameraForDraw(camera);
+}
 
 // Model・白い板画像・反射先を準備し、いずれかが欠けた鏡をStageへ渡さないようにします。
 bool FixedMirror::Initialize(

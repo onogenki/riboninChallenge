@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 #include <memory>
@@ -76,11 +77,19 @@ public:
 		std::string tag;
 		std::string objectType;
 		std::string fileName;
+		// モデルを共有する他の配置物へ影響しない、個体ごとの画像指定です。
+		std::string textureOverride;
+		// 中間地点の未取得・現在・通過済みのモデル。空なら通常モデルを使います。
+		std::array<std::string, 3> checkpointModels{};
 		Vector3 translation{};
 		Vector3 rotation{};
 		Vector3 scaling{ 1.0f, 1.0f, 1.0f };
 		// イベントトリガーとイベントカメラを結び付ける情報。
 		std::string eventId;
+		// 中間地点と、その地点で使う携帯鏡の位置を名前で結び付けます。
+		std::string checkpointId;
+		// Stage開始時は出現せず、中間地点で有効にする携帯鏡です。
+		bool spawnOnCheckpoint = false;
 		std::string eventCameraName;
 		bool hasCameraFocus = false;
 		Vector3 cameraFocus{};

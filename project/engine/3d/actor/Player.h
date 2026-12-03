@@ -8,6 +8,8 @@
 #include <vector>
 
 namespace Engine { class Object3dCommon; }
+namespace Engine { class Camera; }
+class Object3dRenderContext;
 
 //プレイヤーの移動・重力・ジャンプを管理するクラス
 class Player
@@ -75,15 +77,18 @@ public:
 	// 危険Lightの方向と警告の強さをPlayerの見た目へ渡します。
 	void SetVisualLightWarning(const Vector3& worldDirection, float strength);
 
-	// 共通描画や透明化に使うObjectを借ります。所有権はPlayerが持ちます。
-	// 位置を変更する時はSetPositionを使い、見た目・Collider・移動状態をそろえてください。
-	Engine::Object3d& GetObject() { return object_; }
+	// 描画設定と描画だけを委譲し、モデル位置の変更はSetPositionへ集約します。
+	void PrepareRender(const Object3dRenderContext& context);
+	void UpdateCameraForDraw(Engine::Camera* camera);
+	void Draw();
 	// 開始演出やリスポーン時に、速度を残さずPlayerを指定位置へ移動します。
 	void SetPosition(const Vector3& position);
 	// 復帰時に速度・向き・構え・見た目を開始時と同じ状態へ戻します。
 	void ResetForRespawn(const Vector3& position);
 	// Goalの歩ける表面に着いた時だけ、重力・Collider・モデルの高さをそろえます。
 	void ApplyWalkableSurface(float surfaceY);
+	// Edit Viewで表示範囲を選ぶためだけに借り、位置変更はSetPositionへ戻します。
+	Engine::Object3d& GetEditorSelectionObject() { return object_; }
 	const Vector3& GetPosition() const { return position_; }
 	const Vector3& GetVelocity() const { return velocity_; }
 	// 接地影がモデルだけの浮遊量を参照し、床上の影を追従させるために返します。
@@ -106,6 +111,17 @@ public:
 	const SphereCollider& GetCollider() const { return collider_; }
 
 private:
+	class MovementState;
+	class GroundMovementState;
+	class AirMovementState;
+	class GroundGuardState;
+	class AirGuardState;
+	static const MovementState& GroundMovement();
+	static const MovementState& AirMovement();
+	static const MovementState& GroundGuard();
+	static const MovementState& AirGuard();
+	// 通常時の前方移動だけに使う速度を、接地・空中で共通化します。
+	float GetNormalMoveSpeed(const Vector3& direction) const;
 	// Keyboard入力を、機器に依存しないControlInputへ変換します。
 	static ControlInput ReadControlInput();
 	// A・Dの同時押しでは右を優先し、切替が必要な時だけ読込済みのOBJを選びます。
@@ -135,6 +151,8 @@ private:
 	SphereCollider collider_{};
 	// Playerの通常・Mirror構え中の移動値を一か所で持ちます。
 	MovementSettings movementSettings_{};
+	// 状態の固定インスタンスを参照し、接地と鏡構えを同時に表します。
+	const MovementState* movementState_ = nullptr;
 	// お化けの周期、現在の揺れ幅、モデルへ加える高さです。物理位置には足しません。
 	float floatPhase_ = 0.0f;
 	float floatAmplitude_ = 0.0f;

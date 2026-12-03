@@ -8,7 +8,7 @@ namespace Engine { class Camera; }
 namespace Engine { class SkyBox; }
 class StageSelectOverlay;
 
-// 夜空と操作案内を表示し、EnterでStage1・BackspaceでTitleへ進む選択画面です。
+// 夜空と操作案内を表示し、SpaceでStage1・BackspaceでTitleへ進む選択画面です。
 class StageSelectScene : public BaseScene
 {
 public:

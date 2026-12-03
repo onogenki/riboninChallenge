@@ -69,25 +69,34 @@ void StageSceneRenderer::Draw(const Context& context)
 	if (context.carryableMirror) {
 		// 反射Cameraで使ったWVPが残らないよう、Game View用Cameraを描画直前に必ず設定し直します。
 		// Playerと同じ通常Object3d経路で描くため、Mirror専用Pipelineへ依存しません。
-		context.carryableMirror->GetObject().UpdateCameraForDraw(context.activeCamera);
+		context.carryableMirror->UpdateCameraForDraw(context.activeCamera);
 		context.object3dCommon->SetCommonDrawSetting();
-		context.carryableMirror->GetObject().Draw();
+		context.carryableMirror->Draw();
+	}
+	// 追加した鏡もそれぞれGame ViewのCameraで描画します。
+	if (context.additionalCarryableMirrors) {
+		for (const auto& mirror : *context.additionalCarryableMirrors) {
+			if (mirror) {
+				mirror->UpdateCameraForDraw(context.activeCamera);
+				context.object3dCommon->SetCommonDrawSetting();
+				mirror->Draw();
+			}
+		}
 	}
 	if (context.player) {
-		context.player->GetObject().Draw();
+		context.player->Draw();
 	}
 	// 発射装置はsceneObjectsの通常描画だけにし、壁越しのシルエットを重ねません。
 	// 後続Objectが通常Pipelineを前提にできるよう、描画設定を戻します。
 	context.object3dCommon->SetCommonDrawSetting();
-	if (context.drawStagePuzzle) {
-		context.hazardLights->Draw(*context.activeCamera);
-	}
+	// 固定鏡がないStageでも、JSONで配置した危険Lightは当たり判定と一緒に表示します。
+	context.hazardLights->Draw(*context.activeCamera);
 	// Goalの光は台座とPlayerの後に描き、白い芯と柔らかい外側を同じCameraへ重ねます。
 	if (context.goal) {
 		context.goal->DrawLight(*context.activeCamera);
-		if (context.goal->IsPlaying()) {
-			// Goal粒子は通常3Dと光柱の後に描き、白い画面はStageのSprite描画に任せます。
-			Engine::ParticleManager::GetInstance()->Draw();
-		}
+	}
+	// 鏡の目印とGoalの粒子を、通常3Dと光柱の後で一度だけ描きます。
+	if (context.drawParticles) {
+		Engine::ParticleManager::GetInstance()->Draw("Stage");
 	}
 }

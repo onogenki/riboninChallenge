@@ -41,10 +41,10 @@ public:
 
     // 初期化済みのDirectXとSRV管理を借り、粒子専用の描画資源を作ります。
     void Initialize(Engine::DirectXCommon* dxCommon, Engine::SrvManager* srvManager);
-    // Cameraの更新後に呼び、風・粒子・描画用データをこの順で1フレーム進めます。
-    void Update();
-    // Update済みの各グループだけを、現在のCamera用データで描画します。
-    void Draw();
+    // Camera更新後に粒子を進め、接頭辞を指定した時は該当Groupだけを更新します。
+    void Update(const char* groupPrefix = nullptr);
+    // 更新済みの粒子を描き、接頭辞を指定した時は該当Groupだけを描画します。
+    void Draw(const char* groupPrefix = nullptr);
     // 途中で初期化に失敗した時も、所有するGroupと共通GPU資源を解放します。
     void Finalize();
 

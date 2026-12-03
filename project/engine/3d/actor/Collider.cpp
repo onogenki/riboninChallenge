@@ -13,6 +13,24 @@ SphereCollider::SphereCollider(const Vector3& center, float radius)
 {
 }
 
+// 基底Colliderを相手にしても、相手側で球との組み合わせを選びます。
+Collision::CollisionInfo SphereCollider::Check(const Collider& other) const
+{
+	return other.CheckAgainst(*this);
+}
+
+// 最初に判定を呼んだ側の向きを保って既存の球同士の判定へ渡します。
+Collision::CollisionInfo SphereCollider::CheckAgainst(const SphereCollider& first) const
+{
+	return first.Check(*this);
+}
+
+// 最初に判定を呼んだ箱側の法線を保って既存処理へ渡します。
+Collision::CollisionInfo SphereCollider::CheckAgainst(const ObbCollider& first) const
+{
+	return first.Check(*this);
+}
+
 // 有効な球Colliderだけ、指定球との重なり情報を共通Collision処理から取得します。
 Collision::CollisionInfo SphereCollider::Check(const MyMath::Sphere& other) const
 {
@@ -72,6 +90,24 @@ Collision::SphereObbResolution SphereCollider::ResolveSolidObbs(
 ObbCollider::ObbCollider()
 	: Collider(ShapeType::kObb)
 {
+}
+
+// 基底Colliderを相手にしても、相手側で箱との組み合わせを選びます。
+Collision::CollisionInfo ObbCollider::Check(const Collider& other) const
+{
+	return other.CheckAgainst(*this);
+}
+
+// 最初に判定を呼んだ球側の法線を保って既存処理へ渡します。
+Collision::CollisionInfo ObbCollider::CheckAgainst(const SphereCollider& first) const
+{
+	return first.Check(*this);
+}
+
+// 最初に判定を呼んだ箱側の法線を保って既存処理へ渡します。
+Collision::CollisionInfo ObbCollider::CheckAgainst(const ObbCollider& first) const
+{
+	return first.Check(*this);
 }
 
 // モデルのローカル座標で、箱Colliderの中心と半分の大きさを記録します。

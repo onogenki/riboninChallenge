@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 #include <vector>
 
 // 戻す操作が有効かどうかだけを共有する軽量な状態クラス。
@@ -189,21 +191,37 @@ private:
 		return Interpolate(lower->transform, upper->transform, progress);
 	}
 
-	// 長時間の編集で履歴が無制限に増えないよう中間キーフレームを間引く。
+	// 前後の時刻で補間した値との差が最も小さい点を除き、変化の大きな軌道を残す。
 	void CompactKeyframesIfNeeded()
 	{
 		if (keyframes_.size() <= kMaximumKeyframes_) {
 			return;
 		}
 
-		std::vector<Keyframe> compacted;
-		compacted.reserve(keyframes_.size() / 2 + 2);
-		compacted.push_back(keyframes_.front());
-		for (size_t index = 2; index + 1 < keyframes_.size(); index += 2) {
-			compacted.push_back(keyframes_[index]);
+		size_t removeIndex = 1;
+		float smallestError = (std::numeric_limits<float>::max)();
+		for (size_t index = 1; index + 1 < keyframes_.size(); ++index) {
+			const Keyframe& previous = keyframes_[index - 1];
+			const Keyframe& current = keyframes_[index];
+			const Keyframe& next = keyframes_[index + 1];
+			const float span = next.time - previous.time;
+			const float progress = span > kEpsilon_ ? (current.time - previous.time) / span : 1.0f;
+			const Transform interpolated = Interpolate(previous.transform, next.transform, progress);
+			const auto squaredDifference = [](const Vector3& lhs, const Vector3& rhs) {
+				const float x = lhs.x - rhs.x;
+				const float y = lhs.y - rhs.y;
+				const float z = lhs.z - rhs.z;
+				return x * x + y * y + z * z;
+			};
+			const float error = squaredDifference(current.transform.translate, interpolated.translate) +
+				squaredDifference(current.transform.rotate, interpolated.rotate) +
+				squaredDifference(current.transform.scale, interpolated.scale);
+			if (error < smallestError) {
+				smallestError = error;
+				removeIndex = index;
+			}
 		}
-		compacted.push_back(keyframes_.back());
-		keyframes_.swap(compacted);
+		keyframes_.erase(keyframes_.begin() + static_cast<std::ptrdiff_t>(removeIndex));
 	}
 
 	static constexpr size_t kMaximumKeyframes_ = 2048;
