@@ -10,6 +10,7 @@ namespace Engine { class Object3d; }
 namespace Engine { class Object3dCommon; }
 namespace Engine { class Sprite; }
 namespace Engine { class SpriteCommon; }
+namespace Engine { class SkyBox; }
 struct Vector4;
 
 // Scene共通の描画開始・PostEffect・ImGui出力の順番をまとめる部品です。
@@ -40,6 +41,10 @@ public:
 		Engine::SpriteCommon* spriteCommon,
 		const std::vector<std::unique_ptr<Engine::Sprite>>& sprites,
 		size_t firstSpriteIndex = 0);
+	// 夜空と案内だけを描くSceneで、描画開始から表示までの順序を共有します。
+	static void DrawSkyBoxAndSprites(Engine::DirectXCommon* directXCommon, Engine::SkyBox& skyBox,
+		Engine::SpriteCommon* spriteCommon, const std::vector<std::unique_ptr<Engine::Sprite>>& sprites,
+		const Engine::Camera* activeCamera);
 	// Sceneのモデル描画後に、PostEffect・SwapChain・必要ならImGui・Presentまでを順番に実行します。
 	static void End(Engine::DirectXCommon* directXCommon, const Engine::Camera* activeCamera, bool drawImGui = true);
 };

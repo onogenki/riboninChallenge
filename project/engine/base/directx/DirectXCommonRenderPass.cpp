@@ -4,6 +4,49 @@
 
 namespace Engine
 {
+// 元の背景深度を退避し、透明なモデルの手前側だけを選ぶ準備をします。
+bool DirectXCommon::SaveDepthForTransparentObject()
+{
+	if (!commandList_ || !depthStencilResource_ || !transparentDepthBackup_ || isDepthStencilShaderResource_) {
+		return false;
+	}
+	D3D12_RESOURCE_BARRIER barrier{};
+	barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barrier.Transition.pResource = depthStencilResource_.Get();
+	barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	commandList_->ResourceBarrier(1, &barrier);
+	commandList_->CopyResource(transparentDepthBackup_.Get(), depthStencilResource_.Get());
+	barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	commandList_->ResourceBarrier(1, &barrier);
+	return true;
+}
+
+// 描画前の深度へ戻し、後続のLaserやParticleがPlayerの仮深度に隠れないようにします。
+void DirectXCommon::RestoreDepthAfterTransparentObject()
+{
+	D3D12_RESOURCE_BARRIER barriers[2]{};
+	barriers[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barriers[0].Transition.pResource = depthStencilResource_.Get();
+	barriers[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+	barriers[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+	barriers[1].Transition.pResource = transparentDepthBackup_.Get();
+	barriers[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+	barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	commandList_->ResourceBarrier(_countof(barriers), barriers);
+	commandList_->CopyResource(depthStencilResource_.Get(), transparentDepthBackup_.Get());
+	barriers[0].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+	barriers[0].Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+	barriers[1].Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+	barriers[1].Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+	commandList_->ResourceBarrier(_countof(barriers), barriers);
+}
+
 // Scene、PostEffect、SwapChainを切り替えるフレーム描画処理をまとめる。
 // Device初期化やTexture Resource作成から分離し、描画順を追いやすくする。
 void DirectXCommon::PreDraw(const Vector4* clearColorOverride)

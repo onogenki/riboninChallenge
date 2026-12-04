@@ -125,6 +125,9 @@ public:
 	uint32_t GetGaussianBlurTextureSrvIndex() const { return gaussianBlurTextureSrvIndex_; }
 	uint32_t GetDepthStencilSrvIndex() const { return depthStencilSrvIndex_; }
 	D3D12_CPU_DESCRIPTOR_HANDLE GetDepthStencilViewHandle() const { return dsvHandle_; }
+	// 半透明Objectの自己遮蔽中だけ深度を退避し、描画後に背景の深度を戻します。
+	bool SaveDepthForTransparentObject();
+	void RestoreDepthAfterTransparentObject();
 	// 描画先の再生成にも使う、現在のクライアント領域の幅・高さです。
 	uint32_t GetClientWidth() const { return width_; }
 	uint32_t GetClientHeight() const { return height_; }
@@ -232,6 +235,8 @@ private:
 
 	// 深度とステンシルのTextureを一つだけ所有し、DSVとSRVの両方から参照します。
 	Microsoft::WRL::ComPtr<ID3D12Resource> depthStencilResource_;
+	// 半透明Objectを描く間だけ使う、同じ寸法の深度退避先です。
+	Microsoft::WRL::ComPtr<ID3D12Resource> transparentDepthBackup_;
 	uint32_t depthStencilSrvIndex_ = UINT32_MAX;
 	bool isDepthStencilShaderResource_ = false;
 	UINT descriptorSizeSRV_ = 0;
@@ -272,9 +277,9 @@ private:
 	//FPS固定更新
 	void UpdateFixFPS();
 
-	D3D12_CPU_DESCRIPTOR_HANDLE GetCPUDescriptorHandle(Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> descriptorHeap, uint32_t descriptorSize, uint32_t index);
+	D3D12_CPU_DESCRIPTOR_HANDLE GetCPUDescriptorHandle(const Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>& descriptorHeap, uint32_t descriptorSize, uint32_t index);
 
-	D3D12_GPU_DESCRIPTOR_HANDLE GetGPUDescriptorHandle(Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> descriptorHeap, uint32_t descriptorSize, uint32_t index);
+	D3D12_GPU_DESCRIPTOR_HANDLE GetGPUDescriptorHandle(const Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>& descriptorHeap, uint32_t descriptorSize, uint32_t index);
 
 	//記録時間(FPS固定用)
 	std::chrono::steady_clock::time_point reference_{};

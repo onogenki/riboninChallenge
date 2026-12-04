@@ -78,6 +78,15 @@ void Object3dCommon::SetTransparentDrawSetting()
 	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
+// 色を変えずに深度だけ更新し、半透明Playerの裏側の顔を遮ります。
+void Object3dCommon::SetTransparentDepthDrawSetting()
+{
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(rootSignature_.Get());
+	commandList->SetPipelineState(transparentDepthPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+
 // 通常の壁より奥にある部分だけを描く、壁越しシルエット用のPipelineを設定します。
 void Object3dCommon::SetOccludedSilhouetteDrawSetting()
 {
@@ -94,6 +103,24 @@ void Object3dCommon::SetSkinningCommonDrawSetting()
 	//スキニング用のルートシグネチャとパイプラインステートをセット
 	commandList->SetGraphicsRootSignature(skinningRootSignature_.Get());
 	commandList->SetPipelineState(skinningGraphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+
+// 骨付きモデルの半透明を背景へ合成します。
+void Object3dCommon::SetSkinningTransparentDrawSetting()
+{
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(skinningRootSignature_.Get());
+	commandList->SetPipelineState(skinningTransparentGraphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+}
+
+// 骨付きモデルの手前の面を深度へ記録します。
+void Object3dCommon::SetSkinningTransparentDepthDrawSetting()
+{
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(skinningRootSignature_.Get());
+	commandList->SetPipelineState(skinningTransparentDepthPipelineState_.Get());
 	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
@@ -327,6 +354,15 @@ void Object3dCommon::CreateGraphicsPipeline()
 		&graphicsPipelineStateDesc, IID_PPV_ARGS(&transparentGraphicsPipelineState_));
 	if (FAILED(hr) || !transparentGraphicsPipelineState_) {
 		throw std::runtime_error("Object3dCommon: transparent object graphics pipeline creation failed");
+	}
+	// 同じShaderで不透明部分だけ深度を書き、色への書き込みは行いません。
+	graphicsPipelineStateDesc.BlendState.RenderTarget[0].BlendEnable = FALSE;
+	graphicsPipelineStateDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
+	graphicsPipelineStateDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+	hr = dxCommon_->GetDevice()->CreateGraphicsPipelineState(
+		&graphicsPipelineStateDesc, IID_PPV_ARGS(&transparentDepthPipelineState_));
+	if (FAILED(hr) || !transparentDepthPipelineState_) {
+		throw std::runtime_error("Object3dCommon: transparent depth pipeline creation failed");
 	}
 }
 

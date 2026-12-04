@@ -23,7 +23,9 @@ bool Stage::LoadStage(int stageId, bool resetPlayerPosition)
 	lastDroppedMirror_ = nullptr;
 	mirrorWarpHoldSeconds_ = 0.0f;
 	mirrorWarpHoldEligible_ = false;
-	mirrorWarpLockRemaining_ = 0.0f;
+	playerInvulnerabilityRemaining_ = 0.0f;
+	isPlayerBlinkHidden_ = false;
+	blinkDuringPlayerInvulnerability_ = false;
 	if (carryableMirror_) { carryableMirror_->ResetForStage(); }
 	for (const auto& mirror : additionalCarryableMirrors_) {
 		if (mirror) { mirror->ResetForStage(); }

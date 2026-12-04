@@ -3,8 +3,10 @@
 #include "Laser.h"
 #include "MyMath.h"
 #include "StageGimmick.h"
+#include <array>
 #include <functional>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace Engine { class Camera; }
@@ -25,7 +27,14 @@ public:
 		std::vector<Vector3> horizontalMove;
 		std::vector<Vector3> bottomPulse;
 		std::vector<Vector3> orbit;
+		// JSONの種類に対応する一覧へ追加し、未登録の種類は変更せずfalseを返します。
+		bool Add(const std::string_view& objectType, const Vector3& position);
 	};
+	// 旧JSONの補完と編集時の変換が同じ種類・名前・位置を使うための定義です。
+	struct LegacyLightDefinition { const char* type; const char* name; Vector3 position; };
+	static const std::array<LegacyLightDefinition, 4>& GetLegacyLightDefinitions();
+	// 旧JSONの初期位置を種類別一覧へ変換し、現在のデータには使用しません。
+	static MovingLightPositions MakeLegacyMovingLightPositions();
 	// 上限を超える設定は採用せず、見えない光だけが残らないようにします。
 	bool SetMovingLightPositions(MovingLightPositions positions);
 
@@ -86,13 +95,8 @@ private:
 	bool isPlayerHit_ = false;
 
 	// 危険Lightの初期位置と移動範囲です。Updateがここを基準に軌道を計算します。
-	MovingLightPositions movingLightPositions_{
-		{ { 18.0f, 4.25f, 26.0f } },
-		{ { 32.0f, 1.00f, 30.0f } },
-		{ { 28.0f, -1.98f, 45.0f } },
-		{ { 24.0f, 0.0f, 62.0f } },
-	};
-	Vector3 orbitCenter_{ 24.0f, 0.0f, 62.0f };
+	MovingLightPositions movingLightPositions_ = MakeLegacyMovingLightPositions();
+	Vector3 orbitCenter_ = GetLegacyLightDefinitions().back().position;
 	// 危険Lightの見た目は、このギミックが所有する専用Rendererへまとめます。
 	std::unique_ptr<LaserRenderer> ceilingSweepRenderer_;
 	std::unique_ptr<LaserRenderer> horizontalMoveRenderer_;

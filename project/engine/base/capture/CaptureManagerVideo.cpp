@@ -262,7 +262,8 @@ bool CaptureManager::BeginRecordingMp4(
 		return false;
 	}
 
-	recordingMp4SinkWriter_ = sinkWriter.Detach();
+	// 準備済みWriterのCOM所有権を録画管理へ移します。
+	recordingMp4SinkWriter_ = std::move(sinkWriter);
 	recordingMp4StreamIndex_ = streamIndex;
 	recordingMp4SampleDuration_ = 10'000'000LL / frameRate;
 	recordingVideoPath_ = filePath;
@@ -277,7 +278,7 @@ bool CaptureManager::AppendRecordingFrameMp4(
 	int height,
 	int frameIndex)
 {
-	IMFSinkWriter* sinkWriter = static_cast<IMFSinkWriter*>(recordingMp4SinkWriter_);
+	IMFSinkWriter* sinkWriter = recordingMp4SinkWriter_.Get();
 	if (!sinkWriter || pixels.empty() || width <= 0 || height <= 0) {
 		return false;
 	}
@@ -322,11 +323,10 @@ bool CaptureManager::AppendRecordingFrameMp4(
 
 void CaptureManager::EndRecordingMp4()
 {
-	IMFSinkWriter* sinkWriter = static_cast<IMFSinkWriter*>(recordingMp4SinkWriter_);
+	IMFSinkWriter* sinkWriter = recordingMp4SinkWriter_.Get();
 	if (sinkWriter) {
 		sinkWriter->Finalize();
-		sinkWriter->Release();
-		recordingMp4SinkWriter_ = nullptr;
+		recordingMp4SinkWriter_.Reset();
 	}
 	recordingMp4StreamIndex_ = 0;
 	recordingMp4SampleDuration_ = 0;

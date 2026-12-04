@@ -47,6 +47,8 @@ bool Object3d::Initialize(Engine::Object3dCommon* object3dCommon)
 	transformPlayback_.Reset();
 	animationReturnState_.Reset();
 	opacity_ = 1.0f;
+	transparentSelfOcclusion_ = true;
+	contactShadowMask_ = false;
 	return true;
 }
 
@@ -172,46 +174,56 @@ void Object3d::UpdateCameraForDraw(Engine::Camera* drawCamera)
 // 自分の頂点形式に合う描画設定を選び、直前のモデルの種類に依存せず描画します。
 void Object3d::Draw()
 {
-	if (!model_) {
+	if (!model_ || opacity_ <= 0.0f) {
 		return;
 	}
 
 	ID3D12GraphicsCommandList* commandList = object3dCommon_->GetDxCommon()->GetCommandList();
-	if (isSkeletal_) {
-		// 骨ありModelは、元から使っていたVertex Shader方式で骨行列と頂点影響度を渡して描きます。
-		// これによりwalk.gltfなどのAnimation Modelを、通常Modelと別の正しい頂点形式で描画します。
-		object3dCommon_->SetSkinningCommonDrawSetting();
-		if (!gpuData_ || !gpuData_->BindForObjectDraw(commandList)) {
-			return;
-		}
 
+	// 共通定数と環境Textureを各Pipelineへ渡し、別形式の直後でも正しい設定を使います。
+	const auto bindObject = [&]() {
+		if (!gpuData_ || !gpuData_->BindForObjectDraw(commandList)) { return false; }
 		const std::string& environmentTexturePath = object3dCommon_->GetEnvironmentTexturePath();
 		if (!environmentTexturePath.empty() && GetEnvironmentCoefficient() > 0.0f) {
 			commandList->SetGraphicsRootDescriptorTable(
-				8,
-				Engine::TextureManager::GetInstance()->GetSrvHandleGPU(environmentTexturePath));
+				isSkeletal_ ? 8 : 7, Engine::TextureManager::GetInstance()->GetSrvHandleGPU(environmentTexturePath));
 		}
-		model_->Draw(skinCluster_, textureSrvIndexOverride_);
+		return true;
+	};
+	const auto drawModel = [&]() {
+		if (isSkeletal_) { model_->Draw(skinCluster_, textureSrvIndexOverride_); }
+		else { model_->Draw(textureSrvIndexOverride_, textureOverrideMaterialName_.empty() ? nullptr : &textureOverrideMaterialName_); }
+	};
+	const bool transparent = opacity_ < 1.0f;
+	Engine::DirectXCommon* directXCommon = object3dCommon_->GetDxCommon();
+	const bool needsSelfOcclusion = transparent && transparentSelfOcclusion_ && !contactShadowMask_;
+	const bool savedDepth = needsSelfOcclusion && directXCommon->SaveDepthForTransparentObject();
+	if (needsSelfOcclusion && !savedDepth) {
+		Logger::Log("Object3d: transparent depth backup failed; object was not drawn.");
 		return;
 	}
-
-	// Animation・SkyBox・鏡の直後でも、通常モデル用の頂点形式とRoot Signatureへ戻します。
-	// Root Signatureを切り替えた後で、このObjectの行列・Light・Textureを設定します。
-	if (opacity_ < 1.0f) {
-		object3dCommon_->SetTransparentDrawSetting();
-	} else {
-		object3dCommon_->SetCommonDrawSetting();
+	if (savedDepth) {
+		// 一番手前の面を先に深度へ記録し、体の奥側にある顔を透かしません。
+		if (isSkeletal_) { object3dCommon_->SetSkinningTransparentDepthDrawSetting(); }
+		else { object3dCommon_->SetTransparentDepthDrawSetting(); }
+		if (!bindObject()) {
+			directXCommon->RestoreDepthAfterTransparentObject();
+			return;
+		}
+		drawModel();
 	}
-	if (!gpuData_ || !gpuData_->BindForObjectDraw(commandList)) {
-		return;
+	if (isSkeletal_) {
+		if (transparent) { object3dCommon_->SetSkinningTransparentDrawSetting(); }
+		else { object3dCommon_->SetSkinningCommonDrawSetting(); }
+	} else if (transparent) { object3dCommon_->SetTransparentDrawSetting(); }
+	else { object3dCommon_->SetCommonDrawSetting(); }
+	if (bindObject()) {
+		drawModel();
 	}
-	const std::string& environmentTexturePath = object3dCommon_->GetEnvironmentTexturePath();
-	if (!environmentTexturePath.empty() && GetEnvironmentCoefficient() > 0.0f) {
-		commandList->SetGraphicsRootDescriptorTable(
-			7,
-			Engine::TextureManager::GetInstance()->GetSrvHandleGPU(environmentTexturePath));
+	if (savedDepth) {
+		// 後続のLightやParticleは、Playerを描く前の背景深度と比較します。
+		directXCommon->RestoreDepthAfterTransparentObject();
 	}
-	model_->Draw(textureSrvIndexOverride_, textureOverrideMaterialName_.empty() ? nullptr : &textureOverrideMaterialName_);
 }
 
 // 通常の深度値より奥にある面だけを描き、壁に隠れたObjectの形だけを見せます。
@@ -341,6 +353,7 @@ void Object3d::SetOpacity(float opacity)
 // 影用の板だけを白黒マスクとして描き、通常モデルのLight計算を維持します。
 void Object3d::SetContactShadowMask(bool enabled)
 {
+	contactShadowMask_ = enabled;
 	if (gpuData_) {
 		gpuData_->SetContactShadowMask(enabled);
 	}

@@ -43,6 +43,8 @@ public:
 	void SetCommonDrawSetting();
 	// 個体別Opacityが1未満の通常モデルだけ、深度を書かない透過Pipelineへ切り替えます。
 	void SetTransparentDrawSetting();
+	// 色を書かず、半透明Object自身の最前面だけを深度へ記録します。
+	void SetTransparentDepthDrawSetting();
 	// 壁の奥だけにObjectの半透明シルエットを描く共通Pipelineを設定します。
 	void SetOccludedSilhouetteDrawSetting();
 	// 骨付きモデルの壁越しシルエット用に頂点を変形するCompute Pipelineを設定します。
@@ -61,6 +63,9 @@ public:
 
 	// 骨付きモデルのVertex Shader描画用Pipelineへ切り替えます。
 	void SetSkinningCommonDrawSetting();
+	// 骨付きモデルの半透明合成と深度先行描画を設定します。
+	void SetSkinningTransparentDrawSetting();
+	void SetSkinningTransparentDepthDrawSetting();
 
 	// @brief SkyBox用のRoot Signatureを取得します。
 	// @return このクラスが所有する設定への非所有ポインタです。Initialize前はnullです。
@@ -93,6 +98,7 @@ private:
 	// PipelineState
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphicsPipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> transparentGraphicsPipelineState_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> transparentDepthPipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> occludedSilhouetteGraphicsPipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> mirrorRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> mirrorGraphicsPipelineState_;
@@ -100,6 +106,8 @@ private:
 	// スキニング用のルートシグネチャとパイプライン
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> skinningRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> skinningGraphicsPipelineState_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> skinningTransparentGraphicsPipelineState_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> skinningTransparentDepthPipelineState_;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> skinningComputeRootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> skinningComputePipelineState_;
 

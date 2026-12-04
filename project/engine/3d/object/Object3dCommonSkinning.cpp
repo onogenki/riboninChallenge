@@ -225,6 +225,27 @@ void Object3dCommon::CreateSkinningGraphicsPipeline()
 	if (FAILED(hr) || !skinningGraphicsPipelineState_) {
 		throw std::runtime_error("Object3dCommon: skinning graphics pipeline creation failed");
 	}
+	// 骨付きの頂点形式でも半透明合成と深度先行描画を使用します。
+	auto& target = graphicsPipelineStateDesc.BlendState.RenderTarget[0];
+	target.BlendEnable = true;
+	target.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+	target.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+	target.BlendOp = D3D12_BLEND_OP_ADD;
+	target.SrcBlendAlpha = D3D12_BLEND_ONE;
+	target.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+	target.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+	graphicsPipelineStateDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+	hr = dxCommon_->GetDevice()->CreateGraphicsPipelineState(&graphicsPipelineStateDesc, IID_PPV_ARGS(&skinningTransparentGraphicsPipelineState_));
+	if (FAILED(hr) || !skinningTransparentGraphicsPipelineState_) {
+		throw std::runtime_error("Object3dCommon: skinning transparent pipeline creation failed");
+	}
+	target.BlendEnable = false;
+	target.RenderTargetWriteMask = 0;
+	graphicsPipelineStateDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+	hr = dxCommon_->GetDevice()->CreateGraphicsPipelineState(&graphicsPipelineStateDesc, IID_PPV_ARGS(&skinningTransparentDepthPipelineState_));
+	if (FAILED(hr) || !skinningTransparentDepthPipelineState_) {
+		throw std::runtime_error("Object3dCommon: skinning transparent depth pipeline creation failed");
+	}
 }
 
 // 変形済み頂点を使う壁越し描画の結合位置を作り、失敗時はComputeへ進みません。

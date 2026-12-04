@@ -90,10 +90,9 @@ void GameOverScene::Draw()
 	if (!isReady_) {
 		return;
 	}
-	SceneRenderPipeline::Begin(Engine::DirectXCommon::GetInstance());
-	skyBox_->Draw();
-	SceneRenderPipeline::DrawSprites(Engine::SpriteCommon::GetInstance(), overlay_->GetSprites());
-	SceneRenderPipeline::End(Engine::DirectXCommon::GetInstance(), cameraManager_->GetActiveCamera());
+	SceneRenderPipeline::DrawSkyBoxAndSprites(
+		Engine::DirectXCommon::GetInstance(), *skyBox_, Engine::SpriteCommon::GetInstance(),
+		overlay_->GetSprites(), cameraManager_->GetActiveCamera());
 }
 
 // Scene終了時は共通資源を所有せず、専用Sprite・SkyBox・Cameraだけ解放します。

@@ -63,6 +63,7 @@ void DirectXCommon::ResizeIfNeeded()
 	postEffectTextureResource_.Reset();
 	gaussianBlurTextureResource_.Reset();
 	depthStencilResource_.Reset();
+	transparentDepthBackup_.Reset();
 
 	width_ = newWidth;
 	height_ = newHeight;
@@ -298,6 +299,13 @@ void DirectXCommon::CreateDepthStencilResource()
 		IID_PPV_ARGS(&depthStencilResource_));
 	if (FAILED(hr) || !depthStencilResource_) {
 		throw std::runtime_error("DirectXCommon: depth stencil creation failed.");
+	}
+	// 元の深度を復元して後続の光に影響させないため、同一形式の退避先を用意します。
+	hr = device_->CreateCommittedResource(
+		&heapProperties, D3D12_HEAP_FLAG_NONE, &resourceDesc,
+		D3D12_RESOURCE_STATE_COPY_DEST, &depthClearValue, IID_PPV_ARGS(&transparentDepthBackup_));
+	if (FAILED(hr) || !transparentDepthBackup_) {
+		throw std::runtime_error("DirectXCommon: transparent depth backup creation failed.");
 	}
 }
 

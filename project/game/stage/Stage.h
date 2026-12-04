@@ -100,8 +100,12 @@ private:
 
 	// Tabで停止し、停止中のBackspace・その他のキーを一か所で判定します。
 	bool UpdatePauseState();
+	// 開始・死亡・Goal演出と復帰直後はPauseの開始を拒否します。
+	bool CanEnterPause() const;
 	// 入力案内や描画が通常プレイ中だけ必要かを、現在の状態へ問い合わせます。
 	bool IsPausePlaying() const;
+	// Stage内のCollider対象を現在の状態に合わせて再構築します。
+	void RebuildCollisionWorld();
 	// Colliderを同期し、Game Viewでだけ開始演出・自動確認・Player入力を進めます。
 	bool UpdateStagePlayer(float deltaTime);
 	// 接触後の一秒だけPlayerを上昇・透過させ、復帰かGame Overを決定します。
@@ -126,8 +130,8 @@ private:
 	bool UpdateMirrorInteraction(bool pressed, bool held, float deltaTime);
 	// 床に立てて壁へ埋まらない鏡の近くを探し、見つかった時だけPlayerを移動します。
 	bool TryWarpToMirror();
-	// ワープ後の停止時間を進め、現在のFrameが停止中か返します。
-	bool AdvanceMirrorWarpLock(float deltaTime);
+	// ワープ・復活の無敵時間を進め、更新前に無敵だったか返します。
+	bool AdvancePlayerInvulnerability(float deltaTime);
 	// 候補探索と実際の移動を分け、壁のある配置も安全に確認できます。
 	bool FindMirrorWarpPosition(const std::vector<MyMath::OBB>& solids, Vector3& result,
 		const CarryableMirror* target = nullptr) const;
@@ -212,8 +216,11 @@ private:
 	// 鏡を離れている時に始めたE長押しだけをワープ操作として数えます。
 	float mirrorWarpHoldSeconds_ = 0.0f;
 	bool mirrorWarpHoldEligible_ = false;
-	// ワープ直後の操作停止とLight・Goal無効時間です。
-	float mirrorWarpLockRemaining_ = 0.0f;
+	// ワープ・復活直後にLightとGoalを無効にする残り時間です。
+	float playerInvulnerabilityRemaining_ = 0.0f;
+	// 点滅でPlayerを隠したFrameは、光と床影も一緒に隠します。
+	bool isPlayerBlinkHidden_ = false;
+	bool blinkDuringPlayerInvulnerability_ = false;
 	// 目印の粒子を少量ずつ鏡の幅全体に巡回させます。
 	float mirrorParticleTimer_ = 0.0f;
 	unsigned int mirrorParticleStep_ = 0;

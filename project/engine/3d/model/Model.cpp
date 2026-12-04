@@ -105,6 +105,14 @@ void Model::Draw(uint32_t textureSrvIndexOverride, const std::string* overrideMa
 	// 3. マテリアルCBufferの設定 (RootParameter 0)
 	commandList->SetGraphicsRootConstantBufferView(0, materialResource_->GetGPUVirtualAddress());
 
+	DrawMeshes(commandList, textureSrvIndexOverride, overrideMaterialName);
+}
+
+// 通常と骨付きModelの材質別Texture選択を共有し、Mesh順と材質名指定を保ちます。
+void Model::DrawMeshes(
+	ID3D12GraphicsCommandList* commandList, uint32_t textureSrvIndexOverride,
+	const std::string* overrideMaterialName)
+{
 	for (const MeshData& mesh : modelData_.meshes)
 	{
 		const MaterialData& material = modelData_.materials[mesh.materialIndex];

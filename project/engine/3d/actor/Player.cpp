@@ -159,6 +159,7 @@ bool Player::Initialize(
 	colliderCenterOffset_ = colliderCenterOffset;
 	collider_.SetShape(Add(position_, colliderCenterOffset_), radius);
 
+	// 死亡・Goal中も体の裏側にある顔が表へ透けないよう、Player自身の前後関係を保ちます。
 	// Blenderから書き出したPlayerの頂点寸法を、接地用Colliderの半径で拡大せずそのまま表示します。
 	object_.SetScale({ 1.0f, 1.0f, 1.0f });
 	// 普段は輪郭だけ淡く光らせ、死亡・Goalの強い発光とは強さを分けます。

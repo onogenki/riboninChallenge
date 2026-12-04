@@ -80,10 +80,9 @@ void StageClearScene::Draw()
 	if (!isReady_) {
 		return;
 	}
-	SceneRenderPipeline::Begin(Engine::DirectXCommon::GetInstance());
-	skyBox_->Draw();
-	SceneRenderPipeline::DrawSprites(Engine::SpriteCommon::GetInstance(), overlay_->GetSprites());
-	SceneRenderPipeline::End(Engine::DirectXCommon::GetInstance(), cameraManager_->GetActiveCamera());
+	SceneRenderPipeline::DrawSkyBoxAndSprites(
+		Engine::DirectXCommon::GetInstance(), *skyBox_, Engine::SpriteCommon::GetInstance(),
+		overlay_->GetSprites(), cameraManager_->GetActiveCamera());
 }
 
 // Scene終了時に専用Sprite・SkyBox・Cameraだけを解放します。

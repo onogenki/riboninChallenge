@@ -129,12 +129,18 @@ void StageLighting::UpdateLaserSpotLights(
 		}
 	};
 
-	// 固定Lightと四種類の動くLightを、同じ仕組みで照明へ反映します。
-	addSegmentsAsSpotLights(hazardLights.GetStaticSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f);
-	addSegmentsAsSpotLights(hazardLights.GetCeilingSweepSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f);
-	addSegmentsAsSpotLights(hazardLights.GetHorizontalMoveSegments(), { 1.00f, 0.82f, 0.10f, 1.0f }, 3.0f);
-	addSegmentsAsSpotLights(hazardLights.GetBottomPulseSegments(), { 0.15f, 0.55f, 1.00f, 1.0f }, 3.4f);
-	addSegmentsAsSpotLights(hazardLights.GetOrbitSegments(), { 0.20f, 1.00f, 0.35f, 1.0f }, 2.8f);
+	// 優先順位・色・強さを一組のデータとして並べ、全Lightに同じ変換を行います。
+	struct LaserLighting { const std::vector<LaserSegment>* segments; Vector4 color; float intensity; };
+	const LaserLighting sources[] = {
+		{ &hazardLights.GetStaticSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
+		{ &hazardLights.GetCeilingSweepSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
+		{ &hazardLights.GetHorizontalMoveSegments(), { 1.00f, 0.82f, 0.10f, 1.0f }, 3.0f },
+		{ &hazardLights.GetBottomPulseSegments(), { 0.15f, 0.55f, 1.00f, 1.0f }, 3.4f },
+		{ &hazardLights.GetOrbitSegments(), { 0.20f, 1.00f, 0.35f, 1.0f }, 2.8f },
+	};
+	for (const LaserLighting& source : sources) {
+		addSegmentsAsSpotLights(*source.segments, source.color, source.intensity);
+	}
 }
 
 // 球に届く点光源とJSONの通常SpotLightを比較し、Laserの予兆影とは独立した床影を作ります。

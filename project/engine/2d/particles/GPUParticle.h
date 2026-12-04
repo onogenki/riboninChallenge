@@ -161,6 +161,8 @@ private:
 	// CPUでEmitterの発生時刻を決め、確定した値を使ってGPU計算を進めます。
 	void UpdateEmitterTiming(float deltaTime);
 	void DispatchParticleSimulation();
+	// 初期化・更新後の資源を描画に必要なGPU状態へ切り替えます。
+	void TransitionToDraw(ID3D12GraphicsCommandList* commandList);
 
 	Engine::DirectXCommon* dxCommon_ = nullptr;
 	Engine::SrvManager* srvManager_ = nullptr;

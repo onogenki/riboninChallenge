@@ -89,11 +89,17 @@ void StageLightWarning::Update(
 		{ playerSphere.center.x + extent, playerSphere.center.y + extent, playerSphere.center.z + extent },
 	};
 	NearestLight nearest{};
-	ConsiderSegments(hazardLights.GetStaticSegments(), playerSphere, playerWarningBox, nearest);
-	ConsiderSegments(hazardLights.GetCeilingSweepSegments(), playerSphere, playerWarningBox, nearest);
-	ConsiderSegments(hazardLights.GetHorizontalMoveSegments(), playerSphere, playerWarningBox, nearest);
-	ConsiderSegments(hazardLights.GetBottomPulseSegments(), playerSphere, playerWarningBox, nearest);
-	ConsiderSegments(hazardLights.GetOrbitSegments(), playerSphere, playerWarningBox, nearest);
+	// 距離が同じ時の選択結果も変えないよう、従来と同じ順番で候補を並べます。
+	const std::vector<LaserSegment>* sources[] = {
+		&hazardLights.GetStaticSegments(),
+		&hazardLights.GetCeilingSweepSegments(),
+		&hazardLights.GetHorizontalMoveSegments(),
+		&hazardLights.GetBottomPulseSegments(),
+		&hazardLights.GetOrbitSegments(),
+	};
+	for (const auto* segments : sources) {
+		ConsiderSegments(*segments, playerSphere, playerWarningBox, nearest);
+	}
 
 	float targetStrength = 0.0f;
 	if (nearest.found) {

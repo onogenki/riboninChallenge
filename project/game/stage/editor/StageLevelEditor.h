@@ -70,6 +70,9 @@ private:
 	static std::string MakeUniqueName(
 		const LevelLoader::LevelData& levelData,
 		const std::string& prefix);
+	// 二枚用の中間地点に必要な鏡Bを、同じ命名と位置で編集データへ追加します。
+	static void AddSecondCheckpointMirror(const Context& context, const LevelLoader::ObjectData& first,
+		std::vector<LevelLoader::ObjectData>& objects, std::vector<std::string>& mirrorNames);
 	// 一つのObjectDataを追加後、実行中モデルへ反映し、失敗時は追加を取り消します。
 	bool CommitAddedObject(
 		const Context& context,

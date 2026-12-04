@@ -9,6 +9,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <Windows.h>
+#include <mfidl.h>
+#include <mfreadwrite.h>
+#include <wrl/client.h>
 
 namespace Engine
 {
@@ -250,7 +254,8 @@ private:
 	int recordingFramesPerSecond_ = 10;
 	struct AviOutput;
 	std::unique_ptr<AviOutput> aviOutput_;
-	void* recordingMp4SinkWriter_ = nullptr;
+	// 動画WriterはCOM参照を所有し、録画終了時にFinalizeしてから解放します。
+	Microsoft::WRL::ComPtr<IMFSinkWriter> recordingMp4SinkWriter_;
 	unsigned long recordingMp4StreamIndex_ = 0;
 	long long recordingMp4SampleDuration_ = 0;
 	VideoFormat selectedVideoFormat_ = VideoFormat::Mp4;

@@ -9,6 +9,7 @@
 #include "PostEffect.h"
 #include "Sprite.h"
 #include "SpriteCommon.h"
+#include "SkyBox.h"
 #include "SceneManager.h"
 #include "SrvManager.h"
 
@@ -66,6 +67,18 @@ void SceneRenderPipeline::DrawSprites(
 			sprite->Draw();
 		}
 	}
+}
+
+// 共通背景を先、案内を後に描き、従来のPostEffectとImGuiの順序を維持します。
+void SceneRenderPipeline::DrawSkyBoxAndSprites(
+	Engine::DirectXCommon* directXCommon, Engine::SkyBox& skyBox,
+	Engine::SpriteCommon* spriteCommon, const std::vector<std::unique_ptr<Engine::Sprite>>& sprites,
+	const Engine::Camera* activeCamera)
+{
+	Begin(directXCommon);
+	skyBox.Draw();
+	DrawSprites(spriteCommon, sprites);
+	End(directXCommon, activeCamera);
 }
 
 // Scene描画後のPostEffect・SwapChain・ImGui・Presentを共通の順番で実行します。
