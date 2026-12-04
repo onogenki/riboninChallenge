@@ -311,6 +311,12 @@ void GPUParticle::DispatchParticleSimulation()
 	updateUavBarriers[4].UAV.pResource = drawArgumentsResource_.Get();
 	commandList->ResourceBarrier(_countof(updateUavBarriers), updateUavBarriers);
 
+	TransitionToDraw(commandList);
+}
+
+// 初期化後と更新後で同じ3資源を描画用に移し、GPU状態の切替順をそろえます。
+void GPUParticle::TransitionToDraw(ID3D12GraphicsCommandList* commandList)
+{
 	D3D12_RESOURCE_BARRIER transitionForDraw[3] = {};
 	transitionForDraw[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 	transitionForDraw[0].Transition.pResource = particleResource_.Get();
@@ -609,23 +615,7 @@ void GPUParticle::InitializeParticles()
 	uavBarriers[2].UAV.pResource = freeListResource_.Get();
 	commandList->ResourceBarrier(_countof(uavBarriers), uavBarriers);
 
-	D3D12_RESOURCE_BARRIER transitionForDraw[3] = {};
-	transitionForDraw[0].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	transitionForDraw[0].Transition.pResource = particleResource_.Get();
-	transitionForDraw[0].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	transitionForDraw[0].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	transitionForDraw[0].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	transitionForDraw[1].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	transitionForDraw[1].Transition.pResource = activeParticleIndicesResource_.Get();
-	transitionForDraw[1].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	transitionForDraw[1].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	transitionForDraw[1].Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-	transitionForDraw[2].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-	transitionForDraw[2].Transition.pResource = drawArgumentsResource_.Get();
-	transitionForDraw[2].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-	transitionForDraw[2].Transition.StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-	transitionForDraw[2].Transition.StateAfter = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
-	commandList->ResourceBarrier(_countof(transitionForDraw), transitionForDraw);
+	TransitionToDraw(commandList);
 }
 
 } // namespace Engine

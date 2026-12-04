@@ -181,6 +181,8 @@ public:
 	void SetBackFaceBrightness(float brightness);
 	// 共有Modelへ影響させず、このObject一体だけの透明度を設定します。
 	void SetOpacity(float opacity);
+	// Playerなど、半透明でも体の奥が透けてほしくない個体だけで使用します。
+	void SetTransparentSelfOcclusion(bool enabled) { transparentSelfOcclusion_ = enabled; }
 	// このObjectだけを床影として描き、共有plane.objの材質を変えません。
 	void SetContactShadowMask(bool enabled);
 	// 共有ModelやStageのLightを変えず、このObjectだけの反射と発光を調整します。
@@ -247,6 +249,8 @@ private:
 	std::unique_ptr<Object3dGpuData> gpuData_;
 	// 1未満の時だけ透過用Pipelineを選び、通常Objectの描画順は変えません。
 	float opacity_ = 1.0f;
+	bool transparentSelfOcclusion_ = true;
+	bool contactShadowMask_ = false;
 
 	//アニメーション
 	Engine::Model::Animation currentAnimation_;//アニメーション読み込み

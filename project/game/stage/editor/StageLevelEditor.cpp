@@ -3,10 +3,12 @@
 #include "Model.h"
 #include "StageMapRuntime.h"
 #include "StageMapObjectIndex.h"
+#include "StageHazardLights.h"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string_view>
 #include <utility>
 
 namespace
@@ -332,11 +334,10 @@ bool StageLevelEditor::AddMovingLight(const Context& context, int kind)
 				if (context.setStatus) { context.setStatus("Add failed. Legacy orbit height needs review before conversion."); }
 				return false;
 			}
-			objects.push_back(makeLight("CEILING_SWEEP_LIGHT", MakeUniqueName(*context.levelData, "CeilingSweepLight"), { 18.0f, 4.25f, 26.0f }));
-			objects.push_back(makeLight("HORIZONTAL_MOVE_LIGHT", MakeUniqueName(*context.levelData, "HorizontalMoveLight"), { 32.0f, 1.0f, 30.0f }));
-			objects.push_back(makeLight("BOTTOM_PULSE_LIGHT", MakeUniqueName(*context.levelData, "BottomPulseLight"), { 28.0f, -1.98f, 45.0f }));
-			if (oldLights.empty()) {
-				objects.push_back(makeLight("ORBIT_LIGHT", MakeUniqueName(*context.levelData, "OrbitLight"), { 24.0f, 0.0f, 62.0f }));
+			// 既存の回転Lightだけは複製せず、それ以外は共通の旧形式定義から作ります。
+			for (const auto& definition : StageHazardLights::GetLegacyLightDefinitions()) {
+				if (std::string_view(definition.type) == "ORBIT_LIGHT" && !oldLights.empty()) { continue; }
+				objects.push_back(makeLight(definition.type, MakeUniqueName(*context.levelData, definition.name), definition.position));
 			}
 		} else if (!oldLights.empty()) {
 			// 固定鏡がなく以前は表示されなかった設定を、値を消さずに無効のまま保持します。
@@ -351,8 +352,15 @@ bool StageLevelEditor::AddMovingLight(const Context& context, int kind)
 	if (kind == 0) {
 		return CommitObjectGroup(context, std::move(objects), -1, "Moving lights are ready to edit in Map Objects.");
 	}
-	static constexpr const char* types[] = { "CEILING_SWEEP_LIGHT", "HORIZONTAL_MOVE_LIGHT", "BOTTOM_PULSE_LIGHT", "ORBIT_LIGHT" };
-	static constexpr const char* names[] = { "CeilingSweepLight", "HorizontalMoveLight", "BottomPulseLight", "OrbitLight" };
+	// 名前・種類・追加時の高さを一組として扱い、全種類で同じ手順を使います。
+	struct MovingLightDefinition { const char* type; const char* name; float heightOffset; };
+	static constexpr MovingLightDefinition definitions[] = {
+		{ "CEILING_SWEEP_LIGHT", "CeilingSweepLight", 5.43f },
+		{ "HORIZONTAL_MOVE_LIGHT", "HorizontalMoveLight", 2.18f },
+		{ "BOTTOM_PULSE_LIGHT", "BottomPulseLight", -0.80f },
+		{ "ORBIT_LIGHT", "OrbitLight", 1.18f },
+	};
+	const MovingLightDefinition& definition = definitions[kind - 1];
 	LevelLoader::LevelData countData{};
 	countData.objects = objects;
 	StageMapObjectIndex countIndex;
@@ -361,7 +369,7 @@ bool StageLevelEditor::AddMovingLight(const Context& context, int kind)
 	const auto count = std::count_if(countIndex.GetMovingLights().begin(), countIndex.GetMovingLights().end(),
 		[&](const LevelLoader::ObjectData* light)
 		{
-			return light && light->objectType == types[kind - 1] &&
+			return light && light->objectType == definition.type &&
 				(!setup || setup->eventId.empty() || light->name != setup->eventId);
 		});
 	if (count >= 4) {
@@ -370,10 +378,7 @@ bool StageLevelEditor::AddMovingLight(const Context& context, int kind)
 	}
 	Vector3 position = context.playerPosition;
 	position.z += 4.0f;
-	if (kind == 1) { position.y += 5.43f; }
-	else if (kind == 2) { position.y += 2.18f; }
-	else if (kind == 3) { position.y -= 0.80f; }
-	else { position.y += 1.18f; }
+	position.y += definition.heightOffset;
 	// 移行時に追加した既定名とも重ならない名前を選びます。
 	LevelLoader::LevelData nameData{};
 	nameData.objects = objects;
@@ -383,7 +388,7 @@ bool StageLevelEditor::AddMovingLight(const Context& context, int kind)
 		reservedName.name = setup->eventId;
 		nameData.objects.push_back(std::move(reservedName));
 	}
-	objects.push_back(makeLight(types[kind - 1], MakeUniqueName(nameData, names[kind - 1]), position));
+	objects.push_back(makeLight(definition.type, MakeUniqueName(nameData, definition.name), position));
 	const int selectedIndex = static_cast<int>(objects.size()) - 1;
 	return CommitObjectGroup(context, std::move(objects), selectedIndex,
 		"Added moving hazard light. Adjust its Position in Object Details.");
@@ -566,6 +571,21 @@ bool StageLevelEditor::RemoveCarryMirrorTwo(const Context& context)
 	return false;
 }
 
+// 新規地点と既存地点のどちらでも、鏡Bの初期値を同じ規則で作ります。
+void StageLevelEditor::AddSecondCheckpointMirror(
+	const Context& context, const LevelLoader::ObjectData& first,
+	std::vector<LevelLoader::ObjectData>& objects, std::vector<std::string>& mirrorNames)
+{
+	LevelLoader::ObjectData second = first;
+	second.name = MakeUniqueName(*context.levelData, "CarryableMirror");
+	second.translation = context.playerPosition;
+	second.translation.x += 3.0f;
+	second.translation.y += 0.38f;
+	second.children.clear();
+	mirrorNames.push_back(second.name);
+	objects.push_back(std::move(second));
+}
+
 // 中間地点と、その地点で必要な鏡の復帰位置を同時に作ります。
 bool StageLevelEditor::AddCheckpoint(const Context& context, int mirrorCount)
 {
@@ -589,14 +609,7 @@ bool StageLevelEditor::AddCheckpoint(const Context& context, int mirrorCount)
 	for (const auto* mirror : mirrors) { mirrorNames.push_back(mirror->name); }
 	// 二枚用を選んだ時に鏡２がまだなければ、開始位置も同じ編集として追加します。
 	if (mirrorCount == 2 && mirrorNames.size() == 1) {
-		LevelLoader::ObjectData second = *mirrors.front();
-		second.name = MakeUniqueName(*context.levelData, "CarryableMirror");
-		second.translation = context.playerPosition;
-		second.translation.x += 3.0f;
-		second.translation.y += 0.38f;
-		second.children.clear();
-		mirrorNames.push_back(second.name);
-		objects.push_back(std::move(second));
+		AddSecondCheckpointMirror(context, *mirrors.front(), objects, mirrorNames);
 	}
 	// 一地点だけだった旧JSONの空の関連名を明示し、二地点に増えても対応を保ちます。
 	if (checkpoints.size() == 1) {
@@ -692,14 +705,7 @@ bool StageLevelEditor::SetCheckpointMirrorTwo(const Context& context, bool enabl
 			return object.objectType == "CARRYABLE_MIRROR";
 		});
 		if (first == original.end()) { return false; }
-		LevelLoader::ObjectData second = *first;
-		second.name = MakeUniqueName(*context.levelData, "CarryableMirror");
-		second.translation = context.playerPosition;
-		second.translation.x += 3.0f;
-		second.translation.y += 0.38f;
-		second.children.clear();
-		mirrorNames.push_back(second.name);
-		objects.push_back(std::move(second));
+		AddSecondCheckpointMirror(context, *first, objects, mirrorNames);
 	}
 	if (checkpointNames.size() == 1) {
 		for (auto& object : objects) {

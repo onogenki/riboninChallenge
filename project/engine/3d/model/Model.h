@@ -291,6 +291,9 @@ public:
 	// 読込済みデータのconst参照を貸します。Model再読込後まで保持せず、外部から書き換えません。
 	const ModelData& GetModelData() const { return modelData_; }
 private:
+	// 通常・骨付きの各描画経路から、同じ材質・画像選択でMeshを順に描きます。
+	void DrawMeshes(ID3D12GraphicsCommandList* commandList, uint32_t textureSrvIndexOverride,
+		const std::string* overrideMaterialName);
 	// ファイル読込とAnimation内部でだけ使う補助関数。
 	int32_t CreateJoint(const Node& node, const std::optional<int32_t>& parent, std::vector<Joint>& joints);
 	static Vector3 CalculateValue(const std::vector<KeyframeVector3>& keyframes, float time);

@@ -257,15 +257,7 @@ void Model::Draw(const SkinCluster& skinCluster, uint32_t textureSrvIndexOverrid
 	// （※Object3dCommonで追加した [7] 番のパラメータに、パレットのSRVを渡します）
 	commandList->SetGraphicsRootDescriptorTable(7, skinCluster.paletteSrvHandle.second);
 
-	for (const MeshData& mesh : modelData_.meshes)
-	{
-		const MaterialData& material = modelData_.materials[mesh.materialIndex];
-		D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandle = textureSrvIndexOverride != UINT32_MAX
-			? Engine::SrvManager::GetInstance()->GetGPUDescriptorHandle(textureSrvIndexOverride)
-			: Engine::TextureManager::GetInstance()->GetSrvHandleGPU(material.textureFilePath);
-		commandList->SetGraphicsRootDescriptorTable(2, textureSrvHandle);
-		commandList->DrawIndexedInstanced(mesh.indexCount, 1, mesh.indexOffset, 0, 0);
-	}
+	DrawMeshes(commandList, textureSrvIndexOverride, nullptr);
 
 }
 
@@ -316,15 +308,7 @@ void Model::DrawSkinned(const SkinCluster& skinCluster, uint32_t textureSrvIndex
 	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	commandList->SetGraphicsRootConstantBufferView(0, materialResource_->GetGPUVirtualAddress());
 
-	for (const MeshData& mesh : modelData_.meshes)
-	{
-		const MaterialData& material = modelData_.materials[mesh.materialIndex];
-		D3D12_GPU_DESCRIPTOR_HANDLE textureSrvHandle = textureSrvIndexOverride != UINT32_MAX
-			? Engine::SrvManager::GetInstance()->GetGPUDescriptorHandle(textureSrvIndexOverride)
-			: Engine::TextureManager::GetInstance()->GetSrvHandleGPU(material.textureFilePath);
-		commandList->SetGraphicsRootDescriptorTable(2, textureSrvHandle);
-		commandList->DrawIndexedInstanced(mesh.indexCount, 1, mesh.indexOffset, 0, 0);
-	}
+	DrawMeshes(commandList, textureSrvIndexOverride, nullptr);
 }
 
 }

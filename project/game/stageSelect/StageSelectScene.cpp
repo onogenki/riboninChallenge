@@ -75,10 +75,9 @@ void StageSelectScene::Draw()
 	if (!isReady_) {
 		return;
 	}
-	SceneRenderPipeline::Begin(Engine::DirectXCommon::GetInstance());
-	skyBox_->Draw();
-	SceneRenderPipeline::DrawSprites(Engine::SpriteCommon::GetInstance(), overlay_->GetSprites());
-	SceneRenderPipeline::End(Engine::DirectXCommon::GetInstance(), cameraManager_->GetActiveCamera());
+	SceneRenderPipeline::DrawSkyBoxAndSprites(
+		Engine::DirectXCommon::GetInstance(), *skyBox_, Engine::SpriteCommon::GetInstance(),
+		overlay_->GetSprites(), cameraManager_->GetActiveCamera());
 }
 
 // GPU待機済みのScene終了時に、案内・背景・Cameraを所有順で解放します。

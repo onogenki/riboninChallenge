@@ -223,15 +223,18 @@ LevelEditorResult ImGuiManager::LevelHotReloadWindow(
 		if (ImGui::BeginCombo("Selected Object", selectedName.c_str())) {
 			// JSONの順序や添字は変えず、選択一覧だけを役割別に表示します。
 			const auto categoryOf = [](const LevelLoader::ObjectData& data) {
-				if (data.objectType == "CHECKPOINT" || data.objectType == "CHECKPOINT_MIRROR") { return 0; }
-				if (data.objectType == "CARRYABLE_MIRROR") { return 1; }
-				if (data.objectType == "STATIC_LIGHT" || data.objectType == "ORBIT_LIGHT" ||
-					data.objectType == "CEILING_SWEEP_LIGHT" || data.objectType == "HORIZONTAL_MOVE_LIGHT" ||
-					data.objectType == "BOTTOM_PULSE_LIGHT" ||
-					data.objectType == "CHARGE_SWITCH" || data.objectType == "PUZZLE_MIRROR" ||
-					data.objectType == "MIRROR_FLOOR") { return 2; }
-				if (data.objectType == "EVENT_CAMERA" || data.objectType == "EVENT_TRIGGER" ||
-					data.objectType == "CAMERA_AREA") { return 3; }
+				// 種類と表示分類を表で対応させ、該当しない配置物は最後の分類へ入れます。
+				struct CategoryMapping { const char* type; int category; };
+				static constexpr CategoryMapping mappings[] = {
+					{ "CHECKPOINT", 0 }, { "CHECKPOINT_MIRROR", 0 }, { "CARRYABLE_MIRROR", 1 },
+					{ "STATIC_LIGHT", 2 }, { "ORBIT_LIGHT", 2 }, { "CEILING_SWEEP_LIGHT", 2 },
+					{ "HORIZONTAL_MOVE_LIGHT", 2 }, { "BOTTOM_PULSE_LIGHT", 2 },
+					{ "CHARGE_SWITCH", 2 }, { "PUZZLE_MIRROR", 2 }, { "MIRROR_FLOOR", 2 },
+					{ "EVENT_CAMERA", 3 }, { "EVENT_TRIGGER", 3 }, { "CAMERA_AREA", 3 },
+				};
+				for (const CategoryMapping& mapping : mappings) {
+					if (data.objectType == mapping.type) { return mapping.category; }
+				}
 				return 4;
 			};
 			constexpr const char* categories[] = {

@@ -5,21 +5,22 @@
 #include "SceneManager.h"
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 #include <string>
 
 namespace {
 std::string GetEnvironmentString(const char* name)
 {
-	// _dupenv_sで確保された文字列は、この関数内で必ず解放する。
+	// _dupenv_sの領域は、文字列生成で例外が起きても自動解放します。
 	char* value = nullptr;
 	size_t size = 0;
 	if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
 		return {};
 	}
 
-	std::string result(value);
-	std::free(value);
-	return result;
+	// Cの割当にはfreeを使い、文字列生成の途中でも領域を失わないようにします。
+	const std::unique_ptr<char, decltype(&std::free)> ownedValue(value, &std::free);
+	return std::string(ownedValue.get());
 }
 }
 

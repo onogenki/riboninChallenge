@@ -22,6 +22,7 @@
 #include "../../StageProgress.h"
 #include "Sprite.h"
 #include "StageMapRepository.h"
+#include "StageMapObjectIndex.h"
 #include "StageMapRuntime.h"
 #include "StageMirrorFactory.h"
 #include "editor/StageLevelEditor.h"
@@ -31,7 +32,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <fstream>
 #include <filesystem>
 #include <numbers>
@@ -186,9 +189,19 @@ namespace
 			StageLighting lighting;
 			lighting.InitializeDefaults();
 			lighting.UpdateLaserSpotLights(lights);
-			const bool hasIllumination = std::any_of(
-				lighting.GetSpotLights().begin(), lighting.GetSpotLights().end(),
-				[](const Engine::Object3d::SpotLight& light) { return light.intensity > 0.0f; });
+			// 反射経路の順に、色と強さまで従来値を維持しているか確認します。
+			struct ExpectedLighting { Vector4 color; float intensity; };
+			const ExpectedLighting expected[] = {
+				{ { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
+				{ { 1.00f, 0.82f, 0.10f, 1.0f }, 3.0f },
+				{ { 0.15f, 0.55f, 1.00f, 1.0f }, 3.4f },
+				{ { 0.20f, 1.00f, 0.35f, 1.0f }, 2.8f },
+				{ { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
+			};
+			const auto& spot = lighting.GetSpotLights().front();
+			const auto& wanted = expected[selected];
+			const bool hasIllumination = spot.intensity == wanted.intensity && spot.color.x == wanted.color.x &&
+				spot.color.y == wanted.color.y && spot.color.z == wanted.color.z && spot.color.w == wanted.color.w;
 			if (!lights.IsPlayerHit() || !puzzle.IsChargeSwitchReceivingLight() ||
 				!puzzle.IsDoorSwitchReceivingLight() || warning.GetStrength() <= 0.0f ||
 				!hasIllumination) {
@@ -205,7 +218,8 @@ namespace
 		manyLighting.InitializeDefaults();
 		manyLighting.UpdateLaserSpotLights(manyLights);
 		const auto& spots = manyLighting.GetSpotLights();
-		if (spots.size() < 20 || spots[19].intensity <= 0.0f) {
+		if (spots.size() < 20 || spots[0].intensity != 3.2f || spots[4].intensity != 3.2f ||
+			spots[8].intensity != 3.0f || spots[12].intensity != 3.4f || spots[16].intensity != 2.8f) {
 			return false;
 		}
 		// 赤い予告線は本物のLightではなく、Switchを起動しません。
@@ -227,9 +241,9 @@ namespace
 		if (_dupenv_s(&value, &size, name) != 0 || !value) {
 			return false;
 		}
-		const bool enabled = std::string(value) == "1";
-		std::free(value);
-		return enabled;
+		// 環境変数のC領域を自動解放し、判定途中の例外でも残しません。
+		const std::unique_ptr<char, decltype(&std::free)> ownedValue(value, &std::free);
+		return std::string(ownedValue.get()) == "1";
 	}
 	// 開始演出と床外への移動時間を含めた、自動確認の上限時間です。
 	constexpr float kGameplaySmokeTimeoutSeconds = 12.0f;
@@ -299,6 +313,23 @@ namespace
 		}
 		return true;
 	}
+	// JSONの種類ごとに正しい位置へ追加し、未登録の種類では一覧を変えないことを確かめます。
+	bool CheckMovingLightTypeTable()
+	{
+		StageHazardLights::MovingLightPositions positions{};
+		if (!positions.Add("CEILING_SWEEP_LIGHT", { 1.0f, 2.0f, 3.0f }) ||
+			!positions.Add("HORIZONTAL_MOVE_LIGHT", { 4.0f, 5.0f, 6.0f }) ||
+			!positions.Add("BOTTOM_PULSE_LIGHT", { 7.0f, 8.0f, 9.0f }) ||
+			!positions.Add("ORBIT_LIGHT", { 10.0f, 11.0f, 12.0f }) ||
+			!positions.Add("ORBIT_LIGHT", { 13.0f, 14.0f, 15.0f }) ||
+			positions.Add("UNKNOWN_LIGHT", { 0.0f, 0.0f, 0.0f })) {
+			return false;
+		}
+		return positions.ceilingSweep.size() == 1 && positions.ceilingSweep[0].x == 1.0f &&
+			positions.horizontalMove.size() == 1 && positions.horizontalMove[0].x == 4.0f &&
+			positions.bottomPulse.size() == 1 && positions.bottomPulse[0].x == 7.0f &&
+			positions.orbit.size() == 2 && positions.orbit[0].x == 10.0f && positions.orbit[1].x == 13.0f;
+	}
 	// 動くLightを複数置いても描画線分と予告が揃い、上限超過では旧設定を守ります。
 	bool CheckMultipleMovingLights()
 	{
@@ -319,6 +350,82 @@ namespace
 		const bool rejected = !lights.SetMovingLightPositions(positions);
 		lights.Update(0.0f, nullptr, {});
 		return active && warning && rejected && lights.GetCeilingSweepSegments().size() == 2;
+	}
+	// 旧形式の既定値とEditor変換を比べ、既存の回転Lightを複製しないことを確認します。
+	bool CheckLegacyLightMigration()
+	{
+		const auto& definitions = StageHazardLights::GetLegacyLightDefinitions();
+		const auto positions = StageHazardLights::MakeLegacyMovingLightPositions();
+		if (definitions.size() != 4 || std::string_view(definitions.back().type) != "ORBIT_LIGHT" ||
+			positions.ceilingSweep.size() != 1 || positions.horizontalMove.size() != 1 ||
+			positions.bottomPulse.size() != 1 || positions.orbit.size() != 1 ||
+			positions.ceilingSweep.front().x != 18.0f || positions.horizontalMove.front().z != 30.0f ||
+			positions.bottomPulse.front().y != -1.98f || positions.orbit.front().z != 62.0f) { return false; }
+		for (bool hasOldOrbit : { false, true }) {
+			LevelLoader::LevelData data{};
+			LevelLoader::ObjectData mirror{};
+			mirror.tag = "Mirror";
+			data.objects.push_back(mirror);
+			if (hasOldOrbit) {
+				LevelLoader::ObjectData orbit{};
+				orbit.objectType = "ORBIT_LIGHT";
+				orbit.name = "ExistingOrbit";
+				orbit.translation = { 5.0f, 0.0f, 6.0f };
+				data.objects.push_back(orbit);
+			}
+			int selection = 0;
+			StageLevelEditor editor;
+			StageLevelEditor::Context context{};
+			context.levelData = &data;
+			context.selectedObjectIndex = &selection;
+			context.applyLevelData = [](bool) { return true; };
+			if (!editor.AddMovingLight(context, 0)) { return false; }
+			StageMapObjectIndex index;
+			index.Build(data);
+			if (!index.HasMovingLightSetup() || index.GetMovingLights().size() != 4) { return false; }
+			for (const auto& definition : definitions) {
+				const auto found = std::find_if(index.GetMovingLights().begin(), index.GetMovingLights().end(),
+					[&](const auto* light) { return light && light->objectType == definition.type; });
+				if (found == index.GetMovingLights().end()) { return false; }
+				const Vector3 expected = hasOldOrbit && std::string_view(definition.type) == "ORBIT_LIGHT"
+					? Vector3{ 5.0f, 0.0f, 6.0f } : definition.position;
+				const Vector3 actual = (*found)->translation;
+				if (actual.x != expected.x || actual.y != expected.y || actual.z != expected.z) { return false; }
+			}
+		}
+		return true;
+	}
+	// Editorの四種類について、追加名・種類・Playerからの相対位置を確認します。
+	bool CheckMovingLightEditorDefaults()
+	{
+		LevelLoader::LevelData data{};
+		LevelLoader::ObjectData setup{};
+		setup.objectType = "MOVING_LIGHT_CONFIG";
+		data.objects.push_back(setup);
+		int selection = 0;
+		StageLevelEditor editor;
+		StageLevelEditor::Context context{};
+		context.levelData = &data;
+		context.selectedObjectIndex = &selection;
+		context.playerPosition = { 2.0f, 10.0f, 3.0f };
+		context.applyLevelData = [](bool) { return true; };
+		struct Expected { const char* type; const char* prefix; float y; };
+		const Expected expected[] = {
+			{ "CEILING_SWEEP_LIGHT", "CeilingSweepLight", 15.43f },
+			{ "HORIZONTAL_MOVE_LIGHT", "HorizontalMoveLight", 12.18f },
+			{ "BOTTOM_PULSE_LIGHT", "BottomPulseLight", 9.20f },
+			{ "ORBIT_LIGHT", "OrbitLight", 11.18f },
+		};
+		for (int kind = 1; kind <= 4; ++kind) {
+			if (!editor.AddMovingLight(context, kind) || selection < 0 ||
+				static_cast<size_t>(selection) >= data.objects.size()) { return false; }
+			const auto& light = data.objects[selection];
+			const auto& item = expected[kind - 1];
+			if (light.objectType != item.type || light.name.find(item.prefix) != 0 ||
+				light.translation.x != 2.0f || std::abs(light.translation.y - item.y) > 0.001f ||
+				light.translation.z != 7.0f) { return false; }
+		}
+		return true;
 	}
 	// 未使用の旧緑Lightを削除後も、その名前が新しい緑Lightを無効にしないことを確認します。
 	bool CheckMovingLightLegacyNameReservation()
@@ -877,7 +984,7 @@ void Stage1GameplaySmoke::Initialize(const InitializeContext& context)
 	gameplaySmokePauseTransitions_ = context.verifyPauseTransitions && context.verifyPauseTransitions();
 	gameplaySmokeMirrorRecovery_ = context.verifyMirrorRecovery && context.verifyMirrorRecovery();
 	// 実際のStage配置やPlayerに影響させず、危険Lightの周期だけを確認します。
-	gameplaySmokeHazardTiming_ = CheckHazardLightTiming() && CheckGeneratedMovingLightContact() && CheckMultipleMovingLights() && CheckMovingLightLegacyNameReservation();
+	gameplaySmokeHazardTiming_ = CheckHazardLightTiming() && CheckGeneratedMovingLightContact() && CheckMovingLightTypeTable() && CheckLegacyLightMigration() && CheckMultipleMovingLights() && CheckMovingLightEditorDefaults() && CheckMovingLightLegacyNameReservation();
 	gameplaySmokeAllLightSwitches_ = CheckAllLightSwitches() && CheckGimmickDispatch() && CheckStaticLightWithoutFixedMirror();
 	if (context.hazardLights && context.lightPuzzle && context.reflectHazardSegments &&
 		!context.hazardLights->GetStaticLightSources().empty()) {

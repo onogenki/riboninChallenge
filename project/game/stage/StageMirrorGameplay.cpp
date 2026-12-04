@@ -149,20 +149,12 @@ bool Stage::TryWarpToMirror()
 		return false;
 	}
 	player_->SetPosition(position);
-	// 着地直後は操作と危険Light・Goal判定を一秒間止めます。
-	mirrorWarpLockRemaining_ = 1.0f;
+	// ワープ直後は移動を許可し、危険Light・Goal判定を0.8秒止めて点滅させます。
+	playerInvulnerabilityRemaining_ = 0.8f;
+	blinkDuringPlayerInvulnerability_ = true;
 	return true;
 }
 
-// 停止時間はGame ViewのFrameだけ進め、最後のFrameも移動と接触判定を止めます。
-bool Stage::AdvanceMirrorWarpLock(float deltaTime)
-{
-	const bool locked = mirrorWarpLockRemaining_ > 0.0f;
-	if (locked) {
-		mirrorWarpLockRemaining_ = (std::max)(0.0f, mirrorWarpLockRemaining_ - (std::max)(0.0f, deltaTime));
-	}
-	return locked;
-}
 // 鏡の方向・Playerの球・床と壁から、安全に立てる候補を移動せず探します。
 bool Stage::FindMirrorWarpPosition(const std::vector<MyMath::OBB>& solids, Vector3& result, const CarryableMirror* target) const
 {

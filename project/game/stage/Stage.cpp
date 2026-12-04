@@ -121,9 +121,22 @@ namespace
 	const StagePauseMode& GetPausedMode() { static const StagePausedMode mode; return mode; }
 	const StagePauseMode& GetLeavingMode() { static const StageLeavingMode mode; return mode; }
 
+	// Playerが操作可能な通常時だけPauseに入れる条件を一か所へそろえます。
+	bool AllowsPause(int hp, bool deathPlaying, bool goalPlaying, bool startPlaying, float invulnerability)
+	{
+		return hp > 0 && !deathPlaying && !goalPlaying && !startPlaying && invulnerability <= 0.0f;
+	}
+
 	// Pauseの選択と遷移失敗時の停止を、Sceneを切り替えずに確認します。
 	bool CheckPauseModeTransitions()
 	{
+		// 各演出と無敵の条件を個別に変え、禁止が漏れないことを確認します。
+		if (!AllowsPause(1, false, false, false, 0.0f) ||
+			AllowsPause(0, false, false, false, 0.0f) ||
+			AllowsPause(1, true, false, false, 0.0f) ||
+			AllowsPause(1, false, true, false, 0.0f) ||
+			AllowsPause(1, false, false, true, 0.0f) ||
+			AllowsPause(1, false, false, false, 0.01f)) { return false; }
 		const StagePauseMode* mode = &GetPlayingMode();
 		bool stopped = false;
 		StagePauseInput input{};
@@ -193,7 +206,9 @@ void Stage::Initialize()
 	pauseState_ = &GetPlayingMode();
 	mirrorWarpHoldSeconds_ = 0.0f;
 	mirrorWarpHoldEligible_ = false;
-	mirrorWarpLockRemaining_ = 0.0f;
+	playerInvulnerabilityRemaining_ = 0.0f;
+	isPlayerBlinkHidden_ = false;
+	blinkDuringPlayerInvulnerability_ = false;
 	lightDeath_.Reset();
 	stageGoal_.ClearGoal();
 	isLeavingForGameOver_ = false;
@@ -346,6 +361,13 @@ bool Stage::InitializeStageMap()
 	}
 	// 最初のPlayer更新より前に、閉じたDoorのColliderとLaser経路を作ります。
 	UpdateLightPuzzle(0.0f);
+	RebuildCollisionWorld();
+	return true;
+}
+
+// 初期化時とPlayer更新前の両方で、同じ対象からColliderを再構築します。
+void Stage::RebuildCollisionWorld()
+{
 	collisionWorld_.Rebuild({
 		floor_,
 		&fixedMirrors_,
@@ -355,7 +377,6 @@ bool Stage::InitializeStageMap()
 		!fixedMirrors_.empty() && lightDoor_ != nullptr,
 		&additionalCarryableMirrors_,
 	});
-	return true;
 }
 
 // CSV・JSONで開始位置が指定されなければ、従来の既定座標を全経路へ返します。
@@ -595,13 +616,14 @@ void Stage::InitializeGameplaySmoke()
 				lightDeath_.Reset();
 				lightDeath_.Begin(*player_, stageLightWarning_);
 				UpdateLightDeath(1.1f);
-				const bool respawnedAtCheckpoint = !lightDeath_.IsPlaying() &&
+				const bool respawnedAtCheckpoint = !lightDeath_.IsPlaying() && playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
 					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f &&
 					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), checkpointMirrorPosition_)) < 0.001f &&
 					!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
 				// 中間地点からやり直してもHPは2のまま、所持状態は初期化されます。
 				carryableMirror_->SetCarried(true);
 				const bool restarted = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
+					playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
 					(!stageStart_ || (!stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying())) &&
 					checkpointReached_ && !carryableMirror_->HasBeenCarried() &&
 					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f;
@@ -667,6 +689,7 @@ void Stage::InitializeGameplaySmoke()
 					lightDeath_.Begin(*player_, stageLightWarning_);
 					UpdateLightDeath(1.1f);
 					const bool secondRespawnOk = other->IsActive() && lightDeath_.GetRemainingHp() == 2 && !lightDeath_.IsPlaying() &&
+						playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_ &&
 						!lastDroppedMirror_ && !carryableMirror_->HasBeenCarried() && !other->HasBeenCarried() &&
 						Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
 						Length(Subtract(carryableMirror_->GetMirror().GetCenter(), primaryStart)) < 0.001f &&
@@ -680,6 +703,7 @@ void Stage::InitializeGameplaySmoke()
 					UpdateMirrorInteraction(false, false, 0.0f);
 					stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
 					const bool secondRestartOk = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
+						playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ &&
 						activeCheckpointIndex_ == 1 && Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
 						Length(Subtract(carryableMirror_->GetStartPosition(), primaryStart)) < 0.001f &&
 						additionalCarryableMirrors_.size() == 1 && additionalCarryableMirrors_[0] && additionalCarryableMirrors_[0]->IsActive() &&
@@ -704,13 +728,12 @@ void Stage::InitializeGameplaySmoke()
 					}
 				}
 			}
-			// ワープ後の停止は合計一秒間続き、時間が経った次のFrameで解除されます。
-			mirrorWarpLockRemaining_ = 1.0f;
-			const bool lockFirst = AdvanceMirrorWarpLock(0.4f);
-			const bool lockSecond = AdvanceMirrorWarpLock(0.5f);
-			const bool lockFinal = AdvanceMirrorWarpLock(0.2f);
-			const bool lockExpired = !AdvanceMirrorWarpLock(0.0f);
-			const bool lockDurationOk = lockFirst && lockSecond && lockFinal && lockExpired;
+			// 無敵は0.8秒で、最後のFrameまで接触を防ぎます。
+			playerInvulnerabilityRemaining_ = 0.8f;
+			const bool lockFirst = AdvancePlayerInvulnerability(0.4f);
+			const bool lockFinal = AdvancePlayerInvulnerability(0.5f);
+			const bool lockExpired = !AdvancePlayerInvulnerability(0.0f);
+			const bool lockDurationOk = lockFirst && lockFinal && lockExpired;
 			// JSONの並びが違っても、鏡名とevent_idで中間地点が対応し、重複は拒否します。
 			LevelLoader::LevelData mappingData{};
 			mappingData.objects.resize(5);
@@ -741,7 +764,7 @@ void Stage::InitializeGameplaySmoke()
 				lastDroppedMirror_ = secondMirror.get();
 				player_->SetPosition(farPosition);
 				const bool warpedToSecond = TryWarpToMirror() &&
-					secondMirror->CanBePickedUp(player_->GetPosition()) && mirrorWarpLockRemaining_ == 1.0f;
+					secondMirror->CanBePickedUp(player_->GetPosition()) && playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_;
 				secondMirror->SetCarried(true);
 				secondMirror->Update(0.05f, secondStart, 0.0f, false, false, 0.0f, true);
 				secondMirror->Update(0.05f, secondStart, 0.0f, false, false, 0.0f, false);
@@ -868,15 +891,15 @@ void Stage::InitializeGameplaySmoke()
 					}
 				}
 			}
-			// 中間地点より前のやり直しは、HPを保ってStage最初のPlayer・鏡の位置へ戻します。
+			// 中間地点より前のやり直しは、HPと鏡を初期状態へ戻します。
 			checkpointReached_ = false;
 			activeCheckpointIndex_ = -1;
 			lightDeath_.Reset();
 			lightDeath_.Begin(*player_, stageLightWarning_);
 			carryableMirror_->SetCarried(true);
 			const bool restartFromBeginning = RestartFromCheckpoint() &&
-				lightDeath_.GetRemainingHp() == 2 && !lightDeath_.IsPlaying() && !checkpointReached_ &&
-				Length(Subtract(player_->GetPosition(), GetStagePlayerStartPosition())) < 0.001f &&
+				lightDeath_.GetRemainingHp() == StageLightDeath::kMaximumHp && lightDeath_.GetDisplayedHp() == StageLightDeath::kMaximumHp && !lightDeath_.IsPlaying() && !checkpointReached_ &&
+				stageStart_ && !stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying() && playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
 				Length(Subtract(carryableMirror_->GetMirror().GetCenter(), start)) < 0.001f &&
 				!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
 			lightDeath_.Reset();
@@ -1162,7 +1185,7 @@ void Stage::InitializeGameplaySmoke()
 			}
 			lastDroppedMirror_ = nullptr;
 			player_->SetPosition(playerPosition);
-			mirrorWarpLockRemaining_ = 0.0f;
+			playerInvulnerabilityRemaining_ = 0.0f;
 			if (!unsavedCheckpointOk || !startParticleOnly || !editorGroupsOk || !restartFromBeginning || !multipleCheckpointsOk || !loadedMirrorSelectionOk || !multipleMirrorsOk || !checkpointOk) {
 				Logger::Log("Mirror recovery smoke detail: unsaved=" + std::to_string(unsavedCheckpointOk) +
 					" particle=" + std::to_string(startParticleOnly) + " editor=" + std::to_string(editorGroupsOk) +
@@ -1223,7 +1246,7 @@ void Stage::Finalize()
 bool Stage::UpdatePauseState()
 {
 	// HPが0になった後はPauseやStage Selectへ抜けず、死亡演出からGame Overへ進めます。
-	if (lightDeath_.GetRemainingHp() == 0) {
+	if (lightDeath_.GetRemainingHp() == 0 || (IsPausePlaying() && !CanEnterPause())) {
 		return false;
 	}
 	Engine::Input* input = Engine::Input::GetInstance();
@@ -1253,6 +1276,23 @@ bool Stage::UpdatePauseState()
 	ImGuiManager::GetInstance()->End();
 	PrepareStageRenderObjects();
 	return true;
+}
+
+// 無敵時間はGame ViewのFrameだけ進め、最後のFrameも接触判定を止めます。
+bool Stage::AdvancePlayerInvulnerability(float deltaTime)
+{
+	const bool invulnerable = playerInvulnerabilityRemaining_ > 0.0f;
+	if (invulnerable) {
+		playerInvulnerabilityRemaining_ = (std::max)(0.0f, playerInvulnerabilityRemaining_ - (std::max)(0.0f, deltaTime));
+	}
+	return invulnerable;
+}
+
+// 無敵と各演出中にTabで操作を止めず、復帰完了まで処理を進めます。
+bool Stage::CanEnterPause() const
+{
+	return AllowsPause(lightDeath_.GetRemainingHp(), lightDeath_.IsPlaying(), stageGoal_.IsPlaying(),
+		stageStart_ && (stageStart_->IsPlaying() || stageStart_->IsCameraHandoffPlaying()), playerInvulnerabilityRemaining_);
 }
 
 // 初期化前は通常プレイ扱いとし、描画と入力案内から状態の内部型を隠します。
@@ -1314,8 +1354,8 @@ void Stage::Update()
 	const float deltaTime = Engine::DirectXCommon::GetInstance()->GetDeltaTime();
 	bool isStageStartPlaying = false;
 	if (isGameViewActive) {
-		// ワープ後の一秒間はPlayer更新と接触判定を進めません。
-		const bool wasWarpLocked = AdvanceMirrorWarpLock(deltaTime);
+		// 無敵中も移動を進め、終了するフレームまでは危険物との接触を抑えます。
+		const bool wasInvulnerable = AdvancePlayerInvulnerability(deltaTime);
 		const bool wasLightDeathPlaying = lightDeath_.IsPlaying();
 		const bool wasGoalPlaying = stageGoal_.IsPlaying();
 		if (wasLightDeathPlaying) {
@@ -1338,19 +1378,19 @@ void Stage::Update()
 				}
 			}
 		}
-		isStageStartPlaying = wasLightDeathPlaying || wasGoalPlaying || wasWarpLocked ? false : UpdateStagePlayer(deltaTime);
+		isStageStartPlaying = wasLightDeathPlaying || wasGoalPlaying ? false : UpdateStagePlayer(deltaTime);
 		// 本編移動後に落下を判定し、開始演出・死亡・Goal・ワープ中の接触を避けます。
-		if (player_ && !isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasWarpLocked &&
+		if (player_ && !isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasInvulnerable &&
 			!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
 			lightDeath_.BeginIfFallen(*player_, stageLightWarning_);
 		}
 		// Goalと危険Lightが同じフレームに重なる時はGoalを先に確定し、以後のPlayer接触を止めます。
-		if (!isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasWarpLocked && !lightDeath_.IsPlaying()) {
+		if (!isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasInvulnerable && !lightDeath_.IsPlaying()) {
 			UpdateCheckpoint();
 			UpdateGoal();
 		}
 		bool checkPlayerCollision =
-			!wasWarpLocked && !wasLightDeathPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying();
+			!wasInvulnerable && !wasLightDeathPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying();
 		stageBgm_.Update(deltaTime);
 		// 本編のDoor・危険Lightの結果だけを、自動確認部品へ渡します。
 		if (checkPlayerCollision) {
@@ -1363,12 +1403,13 @@ void Stage::Update()
 					&lightPuzzle_,
 				},
 				deltaTime);
-			if (carryableMirror_) {
-				UpdateMirrorGameplay();
-			}
-			// ワープしたフレームからLightへの接触を無効にします。
-			checkPlayerCollision = checkPlayerCollision && mirrorWarpLockRemaining_ <= 0.0f;
 		}
+		if (!isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying &&
+			!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying() && carryableMirror_) {
+			UpdateMirrorGameplay();
+		}
+		// ワープしたフレームからLightへの接触を無効にします。
+		checkPlayerCollision = checkPlayerCollision && playerInvulnerabilityRemaining_ <= 0.0f;
 
 		// 置かれた携帯鏡だけに目印を出し、通常の鏡操作が終わった位置から発生させます。
 		if (!isStageStartPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
@@ -1417,6 +1458,15 @@ void Stage::Update()
 				if (!isStageStartPlaying && hazardLights_.IsPlayerHit()) {
 					lightDeath_.Begin(*player_, stageLightWarning_);
 				}
+			}
+		}
+		// 無敵中だけ点滅させ、死亡・クリア・開始演出の透明度には触れません。
+		if (player_ && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying() &&
+			(!stageStart_ || !stageStart_->IsPlaying())) {
+			isPlayerBlinkHidden_ = blinkDuringPlayerInvulnerability_ && playerInvulnerabilityRemaining_ > 0.0f &&
+				std::fmod(playerInvulnerabilityRemaining_, 0.2f) < 0.1f;
+			if (playerInvulnerabilityRemaining_ > 0.0f || wasInvulnerable) {
+				player_->SetVisualOpacity(isPlayerBlinkHidden_ ? 0.0f : 1.0f);
 			}
 		}
 	} else {
@@ -1567,10 +1617,11 @@ void Stage::Draw()
 	// Player周囲の光は描画時の現在位置だけを読み、死亡・Goal中には表示しません。
 	sceneRendererContext.playerGlow =
 		ImGuiManager::GetInstance()->IsGameViewActive() &&
-		!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()
+		!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying() && !isPlayerBlinkHidden_
 		? playerGlow_.get() : nullptr;
 	sceneRendererContext.groundObbs = &collisionWorld_.GetSolidObbs();
 	sceneRendererContext.playerShadowVisibility =
+		(isPlayerBlinkHidden_ ? 0.0f : 1.0f) *
 		lightDeath_.GetShadowVisibility() * stageGoal_.GetShadowVisibility();
 	sceneRendererContext.warningLightDirection = stageLightWarning_.GetDirection();
 	sceneRendererContext.warningLightStrength = stageLightWarning_.GetStrength();
@@ -1629,15 +1680,7 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 		return false;
 	}
 	//衝突用
-	collisionWorld_.Rebuild({
-		floor_,
-		&fixedMirrors_,
-		carryableMirror_.get(),
-		fixedMirrors_.empty() ? nullptr : &lightPuzzle_,
-		&stageMapRuntime_,
-		!fixedMirrors_.empty() && lightDoor_ != nullptr,
-		&additionalCarryableMirrors_,
-	});
+	RebuildCollisionWorld();
 	const bool isGameViewActive = ImGuiManager::GetInstance()->IsGameViewActive();
 	const bool isStageStartPlaying =
 		isGameViewActive &&
@@ -1803,7 +1846,7 @@ void Stage::UpdateLightDeath(float deltaTime)
 	lastDroppedMirror_ = nullptr;
 	mirrorWarpHoldSeconds_ = 0.0f;
 	mirrorWarpHoldEligible_ = false;
-	mirrorWarpLockRemaining_ = 0.0f;
+	playerInvulnerabilityRemaining_ = 0.0f;
 	if (carryableMirror_) { carryableMirror_->ResetForStage(); }
 	for (const auto& mirror : additionalCarryableMirrors_) {
 		if (mirror) { mirror->ResetForStage(); }
@@ -1825,6 +1868,9 @@ void Stage::UpdateLightDeath(float deltaTime)
 		}
 	}
 	lightDeath_.CompleteRespawn();
+	// 復活直後の再接触を0.8秒防ぎ、その間だけPlayerを点滅させます。
+	playerInvulnerabilityRemaining_ = 0.8f;
+	blinkDuringPlayerInvulnerability_ = true;
 	// 復帰したフレームから数字を減らし、消失演出中の表示を維持します。
 	if (stagePauseOverlay_ && !stagePauseOverlay_->SetRemainingHp(lightDeath_.GetDisplayedHp())) {
 		Logger::Log("Stage HP display failed: the number texture could not be updated.");
@@ -1833,7 +1879,7 @@ void Stage::UpdateLightDeath(float deltaTime)
 	}
 }
 
-// 仕掛けを初期状態へ戻し、HPと到達済みの中間地点だけを引き継ぎます。
+// 仕掛けを初期化し、中間地点へ戻る時だけHPと到達状態を引き継ぎます。
 bool Stage::RestartFromCheckpoint()
 {
 	if (!player_) { return false; }
@@ -1858,8 +1904,6 @@ bool Stage::RestartFromCheckpoint()
 		}
 	}
 	if (!LoadStage(stageMapRepository_.GetStageId(), false)) { return false; }
-	lightDeath_ = savedHp;
-	lightDeath_.CompleteRespawn();
 	// 同じ地点が消えた時は、保存済みの中で最後に通過した地点を探します。
 	activeCheckpointIndex_ = -1;
 	for (auto name = reachedNames.rbegin(); name != reachedNames.rend() && activeCheckpointIndex_ < 0; ++name) {
@@ -1868,6 +1912,17 @@ bool Stage::RestartFromCheckpoint()
 		}
 	}
 	checkpointReached_ = activeCheckpointIndex_ >= 0;
+	// 中間地点が残る場合だけHPを引き継ぎ、開始地点へのやり直しは初期HPを使います。
+	if (checkpointReached_) {
+		lightDeath_ = savedHp;
+		lightDeath_.CompleteRespawn();
+	}
+	if (stagePauseOverlay_ && !stagePauseOverlay_->SetRemainingHp(lightDeath_.GetDisplayedHp())) {
+		Logger::Log("Stage HP display failed: the number texture could not be updated.");
+		isStageReady_ = false;
+		PostQuitMessage(1);
+		return false;
+	}
 	const bool sameCheckpoint = checkpointReached_ && !reachedNames.empty() &&
 		checkpoints_[activeCheckpointIndex_].name == reachedNames.back();
 	Vector3 respawn = GetStagePlayerStartPosition();
@@ -1920,6 +1975,10 @@ bool Stage::RestartFromCheckpoint()
 		stageCameraEvents_.ResetForRespawn(*cameraManager_);
 		cameraController_->ResetToInitialState(respawn);
 	}
+	// やり直しは開始演出と点滅を省き、再接触だけを0.8秒防ぎます。
+	playerInvulnerabilityRemaining_ = 0.8f;
+	blinkDuringPlayerInvulnerability_ = false;
+	isPlayerBlinkHidden_ = false;
 	return true;
 }
 
@@ -2187,17 +2246,13 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 			// 旧マップで固定鏡がなく非表示だった回転Lightは、値を残したまま有効化しません。
 			const auto* setup = objectIndex.GetMovingLightSetup();
 			if (!setup->eventId.empty() && light->name == setup->eventId) { continue; }
-			if (light->objectType == "CEILING_SWEEP_LIGHT") { movingPositions.ceilingSweep.push_back(light->translation); }
-			else if (light->objectType == "HORIZONTAL_MOVE_LIGHT") { movingPositions.horizontalMove.push_back(light->translation); }
-			else if (light->objectType == "BOTTOM_PULSE_LIGHT") { movingPositions.bottomPulse.push_back(light->translation); }
-			else if (light->objectType == "ORBIT_LIGHT") { movingPositions.orbit.push_back(light->translation); }
+			// 種類と格納先の対応はLight側へ任せ、同じ処理でJSONの位置を追加します。
+			movingPositions.Add(light->objectType, light->translation);
 		}
 	} else {
 		// 明示設定がない旧JSONでは、現在のStage1と同じ位置と時間変化を維持します。
-		movingPositions.ceilingSweep = { { 18.0f, 4.25f, 26.0f } };
-		movingPositions.horizontalMove = { { 32.0f, 1.0f, 30.0f } };
-		movingPositions.bottomPulse = { { 28.0f, -1.98f, 45.0f } };
-		movingPositions.orbit = { orbitLightData ? orbitLightData->translation : Vector3{ 24.0f, 0.0f, 62.0f } };
+		movingPositions = StageHazardLights::MakeLegacyMovingLightPositions();
+		if (orbitLightData) { movingPositions.orbit = { orbitLightData->translation }; }
 	}
 	const size_t maximumMovingLights = StageHazardLights::kMaximumMovingLightsPerType;
 	if (movingPositions.ceilingSweep.size() > maximumMovingLights || movingPositions.horizontalMove.size() > maximumMovingLights ||
@@ -2458,7 +2513,7 @@ bool Stage::ApplyStageMapData(bool rebuildRuntimeObjects)
 	hazardLights_.SetMovingLightPositions(std::move(movingPositions));
 	if (!hasExplicitMovingLights_) {
 		// 旧JSONでは回転中心のYを使わない従来動作を維持します。
-		hazardLights_.SetOrbitCenter(orbitLightData ? orbitLightData->translation : Vector3{ 24.0f, 0.0f, 62.0f });
+		hazardLights_.SetOrbitCenter(orbitLightData ? orbitLightData->translation : StageHazardLights::GetLegacyLightDefinitions().back().position);
 	}
 	StageLightPuzzle::Settings puzzleSettings = lightPuzzle_.GetSettings();
 	if (chargeSwitchData) {

@@ -10,16 +10,35 @@ using namespace MyMath;
 
 namespace Engine
 {
+namespace
+{
+    // 各光演出で同じカメラ方向を使い、カメラがない場合の基準方向もそろえます。
+    void GetEffectCameraAxes(CameraManager* cameraManager, Vector3& cameraRight, Vector3& cameraUp)
+    {
+        cameraRight = { 1.0f, 0.0f, 0.0f };
+        cameraUp = { 0.0f, 1.0f, 0.0f };
+        if (cameraManager && cameraManager->GetActiveCamera()) {
+            const Matrix4x4& cameraWorld = cameraManager->GetActiveCamera()->GetWorldMatrix();
+            cameraRight = Normalize({ cameraWorld.m[0][0], cameraWorld.m[0][1], cameraWorld.m[0][2] });
+            cameraUp = Normalize({ cameraWorld.m[1][0], cameraWorld.m[1][1], cameraWorld.m[1][2] });
+        }
+    }
+}
+
+// 演出ごとの粒子生成前に同じ条件で検索し、存在しないGroupを作らないようにします。
+ParticleManager::ParticleGroup* ParticleManager::FindEmittableGroup(const std::string& name)
+{
+    if (returnState_.IsReturning()) { return nullptr; }
+    const auto found = particleGroups_.find(name);
+    return found != particleGroups_.end() ? &found->second : nullptr;
+}
 
 // Hit、Ring、Lightなど、既成パーティクル演出の発生処理をまとめる。
 // 粒子の更新・GPU描画とは分け、演出を追加する時に探しやすくする。
 void ParticleManager::EmitHitEffect(const std::string& name, uint32_t count, const Vector3& translate, float scaleMultiplier) {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
 
     std::uniform_real_distribution<float> distRotate(-std::numbers::pi_v<float>, std::numbers::pi_v<float>);
     std::uniform_real_distribution<float> distScale(0.4f, 1.5f);
@@ -40,15 +59,12 @@ void ParticleManager::EmitHitEffect(const std::string& name, uint32_t count, con
     }
 }
 
-//インパクト(円)エフェクト発生
+// 登録済みGroupへ円形のインパクト粒子を発生させ、逆再生中は追加しません。
 void ParticleManager::EmitRingEffect(const std::string& name, uint32_t count, const Vector3& translate, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     std::uniform_real_distribution<float> distRotate(-std::numbers::pi_v<float>, std::numbers::pi_v<float>);
     std::uniform_real_distribution<float> distScale(1.0f, 1.8f);
     std::uniform_real_distribution<float> distLifeTime(0.3f, 0.6f);
@@ -69,15 +85,12 @@ void ParticleManager::EmitRingEffect(const std::string& name, uint32_t count, co
     }
 }
 
-//ポータル(円柱)エフェクト発生
+// 登録済みGroupへ円柱のポータル粒子を発生させ、逆再生中は追加しません。
 void ParticleManager::EmitCylinderEffect(const std::string& name, uint32_t count, const Vector3& translate, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     std::uniform_real_distribution<float> distHeight(0.5f, 1.2f);
     std::uniform_real_distribution<float> distStretchSpeed(0.5f, 0.7f);
 
@@ -98,14 +111,12 @@ void ParticleManager::EmitCylinderEffect(const std::string& name, uint32_t count
     }
 }
 
+// 柱の光粒子を、共通のカメラ方向に沿って発生させます。
 void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     std::uniform_real_distribution<float> rightOffsetDistribution(-0.45f, 0.45f);
     std::uniform_real_distribution<float> upOffsetDistribution(-0.1f, 1.25f);
     std::uniform_real_distribution<float> sideSpeedDistribution(-0.18f, 0.18f);
@@ -114,13 +125,9 @@ void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count,
     std::uniform_real_distribution<float> lifeTimeDistribution(0.35f, 0.9f);
     std::uniform_real_distribution<float> rotateDistribution(-std::numbers::pi_v<float>, std::numbers::pi_v<float>);
 
-    Vector3 cameraRight = { 1.0f, 0.0f, 0.0f };
-    Vector3 cameraUp = { 0.0f, 1.0f, 0.0f };
-    if (cameraManager_ && cameraManager_->GetActiveCamera()) {
-        const Matrix4x4& cameraWorld = cameraManager_->GetActiveCamera()->GetWorldMatrix();
-        cameraRight = Normalize({ cameraWorld.m[0][0], cameraWorld.m[0][1], cameraWorld.m[0][2] });
-        cameraUp = Normalize({ cameraWorld.m[1][0], cameraWorld.m[1][1], cameraWorld.m[1][2] });
-    }
+    Vector3 cameraRight;
+    Vector3 cameraUp;
+    GetEffectCameraAxes(cameraManager_, cameraRight, cameraUp);
 
     for (uint32_t index = 0; index < count; ++index) {
         Particle newParticle{};
@@ -156,22 +163,16 @@ void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count,
     }
 }
 
+// 光の中心粒子を、共通のカメラ方向に沿って発生させます。
 void ParticleManager::EmitLightCore(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     std::uniform_real_distribution<float> offsetDistribution(-0.08f, 0.08f);
-    Vector3 cameraRight = { 1.0f, 0.0f, 0.0f };
-    Vector3 cameraUp = { 0.0f, 1.0f, 0.0f };
-    if (cameraManager_ && cameraManager_->GetActiveCamera()) {
-        const Matrix4x4& cameraWorld = cameraManager_->GetActiveCamera()->GetWorldMatrix();
-        cameraRight = Normalize({ cameraWorld.m[0][0], cameraWorld.m[0][1], cameraWorld.m[0][2] });
-        cameraUp = Normalize({ cameraWorld.m[1][0], cameraWorld.m[1][1], cameraWorld.m[1][2] });
-    }
+    Vector3 cameraRight;
+    Vector3 cameraUp;
+    GetEffectCameraAxes(cameraManager_, cameraRight, cameraUp);
 
     for (uint32_t index = 0; index < count; ++index) {
         Particle newParticle{};
@@ -197,26 +198,20 @@ void ParticleManager::EmitLightCore(const std::string& name, uint32_t count, con
     }
 }
 
+// 降り注ぐ光粒子を、共通のカメラ方向に沿って発生させます。
 void ParticleManager::EmitLightRain(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     std::uniform_real_distribution<float> positionXDistribution(-1.7f, 1.7f);
     std::uniform_real_distribution<float> positionYDistribution(1.8f, 3.5f);
     std::uniform_real_distribution<float> speedDistribution(-4.0f, -2.5f);
     std::uniform_real_distribution<float> lifeTimeDistribution(1.2f, 2.2f);
 
-    Vector3 cameraRight = { 1.0f, 0.0f, 0.0f };
-    Vector3 cameraUp = { 0.0f, 1.0f, 0.0f };
-    if (cameraManager_ && cameraManager_->GetActiveCamera()) {
-        const Matrix4x4& cameraWorld = cameraManager_->GetActiveCamera()->GetWorldMatrix();
-        cameraRight = Normalize({ cameraWorld.m[0][0], cameraWorld.m[0][1], cameraWorld.m[0][2] });
-        cameraUp = Normalize({ cameraWorld.m[1][0], cameraWorld.m[1][1], cameraWorld.m[1][2] });
-    }
+    Vector3 cameraRight;
+    Vector3 cameraUp;
+    GetEffectCameraAxes(cameraManager_, cameraRight, cameraUp);
 
     for (uint32_t index = 0; index < count; ++index) {
         Particle newParticle{};
@@ -247,26 +242,20 @@ void ParticleManager::EmitLightRain(const std::string& name, uint32_t count, con
     }
 }
 
+// 渦状の光粒子を、共通のカメラ方向に沿って発生させます。
 void ParticleManager::EmitLightSpiral(const std::string& name, uint32_t count, const Vector3& translate, float scaleMultiplier)
 {
-	if (returnState_.IsReturning()) return;
-    auto groupIt = particleGroups_.find(name);
-    if (groupIt == particleGroups_.end()) {
-        return;
-    }
-    ParticleGroup& group = groupIt->second;
+    ParticleGroup* foundGroup = FindEmittableGroup(name);
+    if (!foundGroup) { return; }
+    ParticleGroup& group = *foundGroup;
     const uint32_t particlesPerArm = (std::max)(count / 2, 1u);
     const float minimumRadius = 0.2f * scaleMultiplier;
     const float maximumRadius = 1.4f * scaleMultiplier;
     const float twoRotations = std::numbers::pi_v<float> * 4.0f;
 
-    Vector3 cameraRight = { 1.0f, 0.0f, 0.0f };
-    Vector3 cameraUp = { 0.0f, 1.0f, 0.0f };
-    if (cameraManager_ && cameraManager_->GetActiveCamera()) {
-        const Matrix4x4& cameraWorld = cameraManager_->GetActiveCamera()->GetWorldMatrix();
-        cameraRight = Normalize({ cameraWorld.m[0][0], cameraWorld.m[0][1], cameraWorld.m[0][2] });
-        cameraUp = Normalize({ cameraWorld.m[1][0], cameraWorld.m[1][1], cameraWorld.m[1][2] });
-    }
+    Vector3 cameraRight;
+    Vector3 cameraUp;
+    GetEffectCameraAxes(cameraManager_, cameraRight, cameraUp);
 
     for (uint32_t index = 0; index < count; ++index) {
         Particle newParticle{};

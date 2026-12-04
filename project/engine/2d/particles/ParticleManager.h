@@ -187,6 +187,8 @@ private:
 		UpdateCallback updateCallback = nullptr;
 	};
 
+	// 逆再生中や未登録の演出では粒子を増やさず、既存Groupだけを返します。
+	ParticleGroup* FindEmittableGroup(const std::string& name);
 	// 描画で使うResourceの結合位置を、Pipeline生成より先に決めます。
 	void InitializeRootSignature(ID3D12Device* device);
 	// Shaderと描画状態を組み合わせ、粒子専用のPipelineを作ります。

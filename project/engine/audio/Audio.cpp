@@ -110,6 +110,8 @@ bool Audio::LoadFile(const std::string& filename)
 	//Waveフォーマットを取得する
 	WAVEFORMATEX* waveFormat = nullptr;
 	result = MFCreateWaveFormatExFromMFMediaType(pOutType.Get(), &waveFormat, nullptr);
+	// Media Foundationが返す領域を、成功・失敗のどちらでも専用の解放方法で戻します。
+	const std::unique_ptr<WAVEFORMATEX, decltype(&CoTaskMemFree)> ownedWaveFormat(waveFormat, &CoTaskMemFree);
 	if (FAILED(result) || !waveFormat) {
 		return false;
 	}
@@ -117,8 +119,7 @@ bool Audio::LoadFile(const std::string& filename)
 	//コンテナに格納する音声データ
 	SoundData soundData = {};
 	soundData.wfex = *waveFormat;
-	//生成したWaveフォーマットを開放
-	CoTaskMemFree(waveFormat);
+	// Waveフォーマットの領域はownedWaveFormatが解放します。
 
 	while (true)
 	{
@@ -147,12 +148,16 @@ bool Audio::LoadFile(const std::string& filename)
 			if (FAILED(pBuffer->Lock(&pData, &maxLength, &currentLength))) {
 				return false;
 			}
+			// 追加中に例外が起きてもMedia Foundationのロックを解除します。
+			const auto unlockBuffer = [](IMFMediaBuffer* buffer) { if (buffer) { buffer->Unlock(); } };
+			std::unique_ptr<IMFMediaBuffer, decltype(unlockBuffer)> lockedBuffer(pBuffer.Get(), unlockBuffer);
 			//バッファの末尾にデータを追加
 			// 空サンプルではnullポインタを参照せず、読めないサンプルも登録しません。
 			const bool hasReadableData = pData != nullptr || currentLength == 0;
 			if (hasReadableData && currentLength > 0) {
 				soundData.buffer.insert(soundData.buffer.end(), pData, pData + currentLength);
 			}
+			lockedBuffer.release();
 			const HRESULT unlockResult = pBuffer->Unlock();
 			if (!hasReadableData || FAILED(unlockResult)) {
 				return false;
@@ -234,6 +239,9 @@ Audio::VoiceId Audio::PlayWaveInternal(
 	if (FAILED(result)) {
 		return kInvalidVoiceId;
 	}
+	// 登録が完了するまで生成直後のVoiceを所有し、失敗や例外でも破棄します。
+	const auto destroyVoice = [](IXAudio2SourceVoice* voice) { if (voice) { voice->DestroyVoice(); } };
+	std::unique_ptr<IXAudio2SourceVoice, decltype(destroyVoice)> pendingVoice(pSourceVoice, destroyVoice);
 	callback->SetVoice(pSourceVoice);
 
 	//再生する波形データの設定
@@ -246,7 +254,6 @@ Audio::VoiceId Audio::PlayWaveInternal(
 	//波形データの再生
 	result = pSourceVoice->SubmitSourceBuffer(&buf);
 	if (FAILED(result)) {
-		pSourceVoice->DestroyVoice();
 		return kInvalidVoiceId;
 	}
 	pSourceVoice->SetVolume(std::clamp(volume, 0.0f, 1.0f));
@@ -256,6 +263,8 @@ Audio::VoiceId Audio::PlayWaveInternal(
 		voiceId = nextVoiceId_++;
 		sourceVoiceCallbacks_.push_back({ voiceId, callback });
 	}
+	// 登録後の破棄は既存のStopWave・Update・Unloadが担当します。
+	pendingVoice.release();
 	result = pSourceVoice->Start();
 	if (FAILED(result)) {
 		callback->MarkFinished();

@@ -10,6 +10,7 @@ void StageHazardLights::UpdateGimmick(const StageGimmickContext& context)
 #include "DirectXCommon.h"
 #include "LaserRenderer.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <utility>
@@ -32,6 +33,46 @@ namespace
 	constexpr float kOrbitCycleSeconds = 4.0f;
 }
 
+// 種類名を変更せず参照し、格納先の表から同じ追加手順を使います。
+bool StageHazardLights::MovingLightPositions::Add(const std::string_view& objectType, const Vector3& position)
+{
+	using PositionList = std::vector<Vector3> MovingLightPositions::*;
+	struct Mapping { std::string_view objectType; PositionList destination; };
+	static constexpr std::array<Mapping, 4> kMappings = {{
+		{ "CEILING_SWEEP_LIGHT", &MovingLightPositions::ceilingSweep },
+		{ "HORIZONTAL_MOVE_LIGHT", &MovingLightPositions::horizontalMove },
+		{ "BOTTOM_PULSE_LIGHT", &MovingLightPositions::bottomPulse },
+		{ "ORBIT_LIGHT", &MovingLightPositions::orbit },
+	}};
+	for (const Mapping& mapping : kMappings) {
+		if (mapping.objectType == objectType) {
+			(this->*mapping.destination).push_back(position);
+			return true;
+		}
+	}
+	return false;
+}
+// 旧形式の既定値を一か所に保ち、Stage読込とEditor変換で同じ順番を使います。
+const std::array<StageHazardLights::LegacyLightDefinition, 4>& StageHazardLights::GetLegacyLightDefinitions()
+{
+	static const std::array<LegacyLightDefinition, 4> definitions = {{
+		{ "CEILING_SWEEP_LIGHT", "CeilingSweepLight", { 18.0f, 4.25f, 26.0f } },
+		{ "HORIZONTAL_MOVE_LIGHT", "HorizontalMoveLight", { 32.0f, 1.0f, 30.0f } },
+		{ "BOTTOM_PULSE_LIGHT", "BottomPulseLight", { 28.0f, -1.98f, 45.0f } },
+		{ "ORBIT_LIGHT", "OrbitLight", { 24.0f, 0.0f, 62.0f } },
+	}};
+	return definitions;
+}
+
+// 旧形式に設定がない時は、表にある順に従来のLightを作ります。
+StageHazardLights::MovingLightPositions StageHazardLights::MakeLegacyMovingLightPositions()
+{
+	MovingLightPositions positions{};
+	for (const LegacyLightDefinition& definition : GetLegacyLightDefinitions()) {
+		positions.Add(definition.type, definition.position);
+	}
+	return positions;
+}
 StageHazardLights::StageHazardLights() = default;
 
 StageHazardLights::~StageHazardLights() = default;
@@ -214,16 +255,8 @@ void StageHazardLights::Update(
 	if (!playerSphere) {
 		return;
 	}
-	const auto isHitBySegments = [playerSphere](const std::vector<LaserSegment>& segments)
-	{
-		return Laser::IsAnySegmentHitSphere(segments, *playerSphere, kCollisionPadding);
-	};
-	isPlayerHit_ =
-		isHitBySegments(ceilingSweepSegments_) ||
-		isHitBySegments(horizontalMoveSegments_) ||
-		isHitBySegments(bottomPulseSegments_) ||
-		isHitBySegments(orbitSegments_) ||
-		isHitBySegments(staticSegments_);
+	// Switchと同じ接触判定を使い、対象のLightと判定順を一致させます。
+	isPlayerHit_ = IsHitSphere(*playerSphere);
 }
 
 // 固定鏡がないStageでは旧来のStage1専用Lightを出さず、JSONで設置した光だけを更新します。
@@ -250,22 +283,17 @@ bool StageHazardLights::IsHitSphere(const Sphere& sphere) const
 // 全危険Lightを同じCameraへ描画し、通常画面とMirror反射画面で同じ見た目にします。
 void StageHazardLights::Draw(const Engine::Camera& camera) const
 {
-	if (ceilingSweepRenderer_) {
-		ceilingSweepRenderer_->Draw(ceilingSweepSegments_, camera);
-	}
-	if (horizontalMoveRenderer_) {
-		horizontalMoveRenderer_->Draw(horizontalMoveSegments_, camera);
-	}
-	if (bottomPulseRenderer_) {
-		bottomPulseRenderer_->Draw(bottomPulseSegments_, camera);
-	}
-	if (bottomPulseWarningRenderer_) {
-		bottomPulseWarningRenderer_->Draw(bottomPulseWarningSegments_, camera);
-	}
-	if (orbitRenderer_) {
-		orbitRenderer_->Draw(orbitSegments_, camera);
-	}
-	if (staticRenderer_) {
-		staticRenderer_->Draw(staticSegments_, camera);
+	// Rendererと線分の組を従来の描画順に並べ、同じ描画手順を適用します。
+	struct DrawSource { LaserRenderer* renderer; const std::vector<LaserSegment>* segments; };
+	const DrawSource sources[] = {
+		{ ceilingSweepRenderer_.get(), &ceilingSweepSegments_ },
+		{ horizontalMoveRenderer_.get(), &horizontalMoveSegments_ },
+		{ bottomPulseRenderer_.get(), &bottomPulseSegments_ },
+		{ bottomPulseWarningRenderer_.get(), &bottomPulseWarningSegments_ },
+		{ orbitRenderer_.get(), &orbitSegments_ },
+		{ staticRenderer_.get(), &staticSegments_ },
+	};
+	for (const DrawSource& source : sources) {
+		if (source.renderer) { source.renderer->Draw(*source.segments, camera); }
 	}
 }

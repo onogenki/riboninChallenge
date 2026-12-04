@@ -3,6 +3,7 @@
 #include "DirectXCommon.h"
 #include <algorithm>
 #include <cstdlib>
+#include <memory>
 
 namespace {
 
@@ -15,9 +16,9 @@ std::string GetEnvironmentString(const char* name)
 		return {};
 	}
 
-	std::string result(value);
-	std::free(value);
-	return result;
+	// Cの割当にはfreeを使い、文字列生成の途中でも領域を失わないようにします。
+	const std::unique_ptr<char, decltype(&std::free)> ownedValue(value, &std::free);
+	return std::string(ownedValue.get());
 }
 
 }

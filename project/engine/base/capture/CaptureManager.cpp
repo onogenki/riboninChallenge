@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -31,9 +32,9 @@ std::string GetEnvironmentString(const char* name)
 	if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
 		return {};
 	}
-	std::string result(value);
-	std::free(value);
-	return result;
+	// Cの割当にはfreeを使い、文字列生成の途中でも領域を失わないようにします。
+	const std::unique_ptr<char, decltype(&std::free)> ownedValue(value, &std::free);
+	return std::string(ownedValue.get());
 }
 
 bool OpenFolderInExplorer(const std::filesystem::path& directory)
