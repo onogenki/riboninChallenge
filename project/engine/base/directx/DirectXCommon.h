@@ -130,9 +130,21 @@ public:
 	void SetTransparentDepthTarget(ID3D12Resource* depth, ID3D12Resource* backup);
 	bool SaveDepthForTransparentObject();
 	void RestoreDepthAfterTransparentObject();
-	// 描画先の再生成にも使う、現在のクライアント領域の幅・高さです。
-	uint32_t GetClientWidth() const { return width_; }
-	uint32_t GetClientHeight() const { return height_; }
+	// Scene・撮影・入力座標が共有する描画寸法です。DebugとDevelopmentは16:9に固定します。
+	uint32_t GetClientWidth() const {
+#if defined(_DEBUG) || defined(USE_IMGUI)
+		return WinApp::kClientWidth;
+#else
+		return width_;
+#endif
+	}
+	uint32_t GetClientHeight() const {
+#if defined(_DEBUG) || defined(USE_IMGUI)
+		return WinApp::kClientHeight;
+#else
+		return height_;
+#endif
+	}
 	float GetDeltaTime() const { return deltaTime_; }
 
 	//最大SRV数(最大テクスチャ枚数)
@@ -270,9 +282,12 @@ private:
 
 	//ビューポート
 	D3D12_VIEWPORT viewport_{};
+	// SceneとEditorの描画先が異なるDebugでも、それぞれの範囲を保ちます。
+	D3D12_VIEWPORT sceneViewport_{};
 
 	//シザー短形
 	D3D12_RECT scissorRect_{};
+	D3D12_RECT sceneScissorRect_{};
 
 	//WindowsAPI
 	WinApp* winApp_ = nullptr;
