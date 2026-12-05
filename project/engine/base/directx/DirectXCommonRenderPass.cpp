@@ -114,9 +114,9 @@ void DirectXCommon::PreDraw(const Vector4* clearColorOverride)
 	//指定した深度で画面全体をクリアする
 	commandList_->ClearDepthStencilView(dsvHandle_, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 
-	commandList_->RSSetViewports(1, &viewport_);
+	commandList_->RSSetViewports(1, &sceneViewport_);
 
-	commandList_->RSSetScissorRects(1, &scissorRect_);//scirssorを設定
+	commandList_->RSSetScissorRects(1, &sceneScissorRect_);//scirssorを設定
 
 }
 
@@ -158,8 +158,8 @@ void DirectXCommon::PreDrawForPostEffectTexture()
 	};
 	commandList_->ClearRenderTargetView(postEffectTextureRtvHandle_, clearColor, 0, nullptr);
 
-	commandList_->RSSetViewports(1, &viewport_);
-	commandList_->RSSetScissorRects(1, &scissorRect_);
+	commandList_->RSSetViewports(1, &sceneViewport_);
+	commandList_->RSSetScissorRects(1, &sceneScissorRect_);
 }
 
 void DirectXCommon::PreDrawForDepthBasedOutlineTexture()
@@ -218,8 +218,8 @@ void DirectXCommon::PreDrawForGaussianHorizontalTexture()
 	};
 	commandList_->ClearRenderTargetView(gaussianBlurTextureRtvHandle_, clearColor, 0, nullptr);
 
-	commandList_->RSSetViewports(1, &viewport_);
-	commandList_->RSSetScissorRects(1, &scissorRect_);
+	commandList_->RSSetViewports(1, &sceneViewport_);
+	commandList_->RSSetScissorRects(1, &sceneScissorRect_);
 }
 
 void DirectXCommon::PreDrawForGaussianVerticalTexture()
@@ -260,8 +260,8 @@ void DirectXCommon::PreDrawForGaussianVerticalTexture()
 	};
 	commandList_->ClearRenderTargetView(postEffectTextureRtvHandle_, clearColor, 0, nullptr);
 
-	commandList_->RSSetViewports(1, &viewport_);
-	commandList_->RSSetScissorRects(1, &scissorRect_);
+	commandList_->RSSetViewports(1, &sceneViewport_);
+	commandList_->RSSetScissorRects(1, &sceneScissorRect_);
 }
 
 // Scene描画先を読み取り状態へ戻し、ImGui用SwapChainを描画状態へ切り替えます。

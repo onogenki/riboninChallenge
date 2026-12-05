@@ -272,8 +272,8 @@ void DirectXCommon::CreateDepthStencilResource()
 
 	//生成するResourceの設定
 	D3D12_RESOURCE_DESC resourceDesc{};
-	resourceDesc.Width = width_;//Textureの幅
-	resourceDesc.Height = height_;//Textureの高さ
+	resourceDesc.Width = GetClientWidth();//Scene深度Textureの幅
+	resourceDesc.Height = GetClientHeight();//Scene深度Textureの高さ
 	resourceDesc.MipLevels = 1;//mipmapの数
 	resourceDesc.DepthOrArraySize = 1;//奥行き or 配列Textureの配列数
 	resourceDesc.Format = DXGI_FORMAT_R24G8_TYPELESS;//DepthStencilとSRVの両方で利用可能なフォーマット
@@ -367,10 +367,10 @@ void DirectXCommon::CreateRenderTargetViews()
 		handle.ptr += increment;
 	}
 
-	// Sceneを描画するRenderTextureをSwapChainと同じ大きさ・Formatで生成する
+	// Sceneを描画するRenderTextureをSceneの寸法・Formatで生成する
 	renderTextureResource_ = CreateRenderTextureResource(
-		width_,
-		height_,
+		GetClientWidth(),
+		GetClientHeight(),
 		DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
 		renderTextureClearColor_);
 	if (!renderTextureResource_) {
@@ -387,8 +387,8 @@ void DirectXCommon::CreateRenderTargetViews()
 	handle.ptr += increment;
 
 	postEffectTextureResource_ = CreateRenderTextureResource(
-		width_,
-		height_,
+		GetClientWidth(),
+		GetClientHeight(),
 		DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
 		renderTextureClearColor_);
 	if (!postEffectTextureResource_) {
@@ -404,8 +404,8 @@ void DirectXCommon::CreateRenderTargetViews()
 	handle.ptr += increment;
 
 	gaussianBlurTextureResource_ = CreateRenderTextureResource(
-		width_,
-		height_,
+		GetClientWidth(),
+		GetClientHeight(),
 		DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
 		renderTextureClearColor_);
 	if (!gaussianBlurTextureResource_) {
@@ -467,6 +467,10 @@ void DirectXCommon::ConfigureViewport()
 	viewport_.TopLeftY = 0;
 	viewport_.MinDepth = 0.0f;
 	viewport_.MaxDepth = 1.0f;
+	// SceneはDebugとDevelopmentで16:9にし、EditorはWindow全体へ描きます。
+	sceneViewport_ = viewport_;
+	sceneViewport_.Width = static_cast<float>(GetClientWidth());
+	sceneViewport_.Height = static_cast<float>(GetClientHeight());
 }
 
 // 現在の画面サイズで切り取り範囲を更新し、画面外への描画を防ぎます。
@@ -477,6 +481,8 @@ void DirectXCommon::ConfigureScissorRect()
 	scissorRect_.right = static_cast<LONG>(width_);
 	scissorRect_.top = 0;
 	scissorRect_.bottom = static_cast<LONG>(height_);
+	// Sceneの描画・PostEffectを実際のRenderTextureの範囲に制限します。
+	sceneScissorRect_ = { 0, 0, static_cast<LONG>(GetClientWidth()), static_cast<LONG>(GetClientHeight()) };
 }
 
 
