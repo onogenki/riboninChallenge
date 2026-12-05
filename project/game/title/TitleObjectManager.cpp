@@ -26,13 +26,11 @@ bool TitleObjectManager::Initialize(
 	return InitializeModel(object3dCommon) && InitializeSprites(spriteCommon, directXCommon);
 }
 
-// 監視カメラと仮床を準備し、画面材質だけに導入映像を設定します。
+// 監視カメラを準備し、画面材質だけに導入映像を設定します。
 bool TitleObjectManager::InitializeModel(Engine::Object3dCommon* object3dCommon)
 {
 	auto monitorScreen = Engine::Object3dFactory::Create(object3dCommon, "stageObj/camera/camera.obj");
-	auto floor = Engine::Object3dFactory::Create(object3dCommon, "debug/plane.obj");
-	if (!monitorScreen || !floor ||
-		!Engine::TextureManager::GetInstance()->LoadTexture("Resources/debug/grass.png")) {
+	if (!monitorScreen) {
 		return false;
 	}
 	// OBJの画面面を原点にそろえ、導入Spriteからノイズ中に切り替えても映像の位置を保ちます。
@@ -43,15 +41,7 @@ bool TitleObjectManager::InitializeModel(Engine::Object3dCommon* object3dCommon)
 	if (!monitorScreen->SetTextureOverrideForMaterial("newScene", "Resources/Title/2dTitle/2DTitle1.png")) {
 		return false;
 	}
-	// 遠くなったCameraから下を向いても見える位置へ、仮床だけ移します。
-	floor->SetTranslate({ 0.0f, -3.0f, -40.0f });
-	floor->SetRotate({ -std::numbers::pi_v<float> / 2.0f, 0.0f, 0.0f });
-	floor->SetScale({ 20.0f, 20.0f, 1.0f });
-	if (!floor->SetTextureOverride("Resources/debug/grass.png")) {
-		return false;
-	}
 	normalObjects_.push_back(std::move(monitorScreen));
-	normalObjects_.push_back(std::move(floor));
 	baseNormalObjectCount_ = normalObjects_.size();
 	baseAnimationObjectCount_ = animationObjects_.size();
 	return true;

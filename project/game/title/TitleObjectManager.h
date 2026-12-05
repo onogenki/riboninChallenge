@@ -29,7 +29,7 @@ public:
 	bool Initialize(Engine::Object3dCommon* object3dCommon, Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
 	// Titleの最初の画面用に、白背景と仮画像Spriteだけを先に作ります。
 	bool InitializeSprites(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// Spriteを一度描いた後で、監視カメラモデルと視点移動先の仮床を作ります。
+	// Spriteを一度描いた後で、監視カメラモデルを作ります。
 	bool InitializeModel(Engine::Object3dCommon* object3dCommon);
 	// 初回の2D描画後に、演出完了時のタイトル名を準備します。
 	bool InitializeFinalTitle(Engine::SpriteCommon* spriteCommon);
