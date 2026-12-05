@@ -40,12 +40,16 @@ public:
     bool Initialize(Engine::DirectXCommon* dxCommon, Engine::Camera* camera);
     void Update();
     void Draw();
+    // 通常画面の行列を変えず、指定Cameraから背景を反射Textureへ描きます。
+    void DrawForCamera(const Engine::Camera& camera);
     void SetTexture(const std::string& filePath) { texture_ = filePath; }//キューブマップのDDSのパスを指定
     void CreateRootSignature();
 
 private:
     // 初期化途中で失敗した時に、自分のBufferと借用先を外します。
     void ResetResources();
+    // Cameraごとに確定した行列を使い、共通の描画処理を行います。
+    void DrawWithTransform(D3D12_GPU_VIRTUAL_ADDRESS transformAddress);
 
     Engine::DirectXCommon* dxCommon_ = nullptr;
     Engine::Camera* camera_ = nullptr;
@@ -58,6 +62,10 @@ private:
     D3D12_INDEX_BUFFER_VIEW indexBufferView_{};
     Microsoft::WRL::ComPtr<ID3D12Resource> transformationResource_;
     TransformationMatrix* transformationData_ = nullptr;
+    static constexpr UINT kReflectionFrameCount = 2;
+    // 反射描画は一フレーム一回なので、実行中のGPUと行列を共有しないようフレームごとに持ちます。
+    Microsoft::WRL::ComPtr<ID3D12Resource> reflectionTransformationResources_[kReflectionFrameCount];
+    TransformationMatrix* reflectionTransformationData_[kReflectionFrameCount]{};
     // 座標変換用のリソース（WVP行列用）
     Microsoft::WRL::ComPtr<ID3D12Resource> materialResource_;
     Material* materialData_ = nullptr;

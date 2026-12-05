@@ -19,7 +19,7 @@ public:
 		Engine::SrvManager* srvManager,
 		uint32_t width = 512,
 		uint32_t height = 512);
-	void Begin(D3D12_CPU_DESCRIPTOR_HANDLE depthStencilHandle);
+	void Begin();
 	void End();
 
 	uint32_t GetSrvIndex() const { return srvIndex_; }
@@ -32,6 +32,11 @@ private:
 	Engine::SrvManager* srvManager_ = nullptr;
 	Microsoft::WRL::ComPtr<ID3D12Resource> textureResource_;
 	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvHeap_;
+	// 反射先と同じ寸法の深度および半透明描画用の退避先です。
+	Microsoft::WRL::ComPtr<ID3D12Resource> depthResource_;
+	Microsoft::WRL::ComPtr<ID3D12Resource> depthBackup_;
+	Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> dsvHeap_;
+	D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle_{};
 	D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle_{};
 	uint32_t srvIndex_ = UINT32_MAX;
 	uint32_t width_ = 512;

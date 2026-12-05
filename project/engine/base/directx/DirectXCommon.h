@@ -126,6 +126,8 @@ public:
 	uint32_t GetDepthStencilSrvIndex() const { return depthStencilSrvIndex_; }
 	D3D12_CPU_DESCRIPTOR_HANDLE GetDepthStencilViewHandle() const { return dsvHandle_; }
 	// 半透明Objectの自己遮蔽中だけ深度を退避し、描画後に背景の深度を戻します。
+	// 描画先固有の深度と退避先を借用し、半透明描画で使用します。
+	void SetTransparentDepthTarget(ID3D12Resource* depth, ID3D12Resource* backup);
 	bool SaveDepthForTransparentObject();
 	void RestoreDepthAfterTransparentObject();
 	// 描画先の再生成にも使う、現在のクライアント領域の幅・高さです。
@@ -235,6 +237,9 @@ private:
 
 	// 深度とステンシルのTextureを一つだけ所有し、DSVとSRVの両方から参照します。
 	Microsoft::WRL::ComPtr<ID3D12Resource> depthStencilResource_;
+	// nullptrの時は通常画面の深度を使用します。
+	ID3D12Resource* transparentDepthTarget_ = nullptr;
+	ID3D12Resource* transparentDepthTargetBackup_ = nullptr;
 	// 半透明Objectを描く間だけ使う、同じ寸法の深度退避先です。
 	Microsoft::WRL::ComPtr<ID3D12Resource> transparentDepthBackup_;
 	uint32_t depthStencilSrvIndex_ = UINT32_MAX;

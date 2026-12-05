@@ -7,6 +7,7 @@
 #include "Object3d.h"
 #include "Object3dCommon.h"
 #include "Player.h"
+#include "SkyBox.h"
 #include "StageHazardLights.h"
 #include "StageLightPuzzle.h"
 
@@ -38,12 +39,16 @@ void StageReflectionRenderer::DrawOne(Context& context, size_t& reflectionUpdate
 		const size_t mirrorIndex = reflectionUpdateCursor % updateCount;
 		reflectionUpdateCursor = (reflectionUpdateCursor + 1) % updateCount;
 		FixedMirror* fixedMirror = reflectionMirrors[mirrorIndex];
-		if (!fixedMirror || !fixedMirror->IsReady()) {
+		// 初回は各鏡の画像を準備し、その後は画面に見えない鏡の更新を省きます。
+		if (!fixedMirror || !fixedMirror->IsReady() ||
+			(fixedMirror->HasReflectionCapture() && !fixedMirror->IsPotentiallyVisible(*context.activeCamera))) {
 			continue;
 		}
 
 		Engine::Camera& reflectionCamera = fixedMirror->GetReflectionCamera();
-		fixedMirror->BeginReflection(context.directXCommon->GetDepthStencilViewHandle());
+		fixedMirror->BeginReflection();
+		// 反射先でも背景を先に描き、通常Cameraの背景行列は変更しません。
+		if (context.skyBox) { context.skyBox->DrawForCamera(reflectionCamera); }
 		context.object3dCommon->SetCommonDrawSetting();
 
 		// 鏡面同士の無限反射は行わず、通常Object・JSON配置物・Playerだけを描画します。

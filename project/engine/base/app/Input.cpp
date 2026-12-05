@@ -72,6 +72,7 @@ void Input::Initialize(WinApp* winApp)
 	}
 
 	SearchGamepads();
+	deviceChangeSerial_ = winApp_->GetDeviceChangeSerial();
 
 	//gamepadsの中に要素があればコントローラー接続と判断
 	if (!gamepads_.empty())
@@ -167,16 +168,13 @@ void Input::UpdateMouse()
 // 未接続なら再検索し、取得失敗時は古い押下状態を残さず再取得します。
 void Input::UpdateGamepads()
 {
-	if (gamepads_.empty()) {
-		reSearchTimer_++;
-		if (reSearchTimer_ >= 60) { // 60フレーム（約1秒）に1回実行
-			reSearchTimer_ = 0;
-			SearchGamepads(); // 再検索！
-
-			// もしこのタイミングで見つかったら、デバイス状態をゲームパッドにする
-			if (!gamepads_.empty()) {
-				currentDevice_ = InputDevice::Gamepad;
-			}
+	const uint64_t currentSerial = winApp_ ? winApp_->GetDeviceChangeSerial() : deviceChangeSerial_;
+	if (currentSerial != deviceChangeSerial_) {
+		deviceChangeSerial_ = currentSerial;
+		// 未接続時だけ列挙します。通知がない間は毎秒の重い列挙を行いません。
+		if (gamepads_.empty()) {
+			SearchGamepads();
+			if (!gamepads_.empty()) { currentDevice_ = InputDevice::Gamepad; }
 		}
 	}
 	padStatesPre_ = padStates_;

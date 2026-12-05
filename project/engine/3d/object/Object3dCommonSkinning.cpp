@@ -171,6 +171,8 @@ void Object3dCommon::CreateSkinningGraphicsPipeline()
 	rasterizerDesc.CullMode = D3D12_CULL_MODE_BACK;
 	// 三角形の中を塗りつぶす
 	rasterizerDesc.FillMode = D3D12_FILL_MODE_SOLID;
+	// 反射Cameraの鏡面を含む手前・奥の描画境界を有効にします。
+	rasterizerDesc.DepthClipEnable = true;
 
 	// shaderをコンパイルする
 	Microsoft::WRL::ComPtr<IDxcBlob> vertexShaderBlob = dxCommon_->CompileShader(L"resources/shaders/SkinningObject3d.VS.hlsl",

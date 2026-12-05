@@ -46,6 +46,8 @@ public:
 	WindowMode GetWindowMode() const { return windowMode_; }
 	// WM_QUITに指定された終了コードを、ウィンドウ解放前にFrameworkへ返します。
 	int GetQuitCode() const { return quitCode_; }
+	// 装置の接続・切断通知を入力側が見落とさず確認するための番号です。
+	uint64_t GetDeviceChangeSerial() const { return deviceChangeSerial_; }
 	// 現在のクライアント領域の幅を返し、描画先の生成・Resizeに使います。
 	uint32_t GetClientWidth() const;
 	// 現在のクライアント領域の高さを返し、描画先の生成・Resizeに使います。
@@ -59,6 +61,7 @@ private:
 	bool isComInitialized_ = false;
 	bool isTimerPeriodStarted_ = false;
 	int quitCode_ = 0;
+	uint64_t deviceChangeSerial_ = 0;
 
 	void ToggleFullscreen();
 };

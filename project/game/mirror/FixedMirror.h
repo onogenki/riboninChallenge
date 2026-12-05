@@ -37,7 +37,7 @@ public:
 	// モデルとColliderの中心や厚みが異なる場合に、ローカル座標の形を設定します。
 	void SetColliderShape(const Vector3& localCenter, const Vector3& localHalfSize);
 	// 専用Textureへの反射Scene描画を開始・終了します。
-	void BeginReflection(D3D12_CPU_DESCRIPTOR_HANDLE depthStencilHandle);
+	void BeginReflection();
 	void EndReflection();
 	// 専用Textureを板へ貼り、鏡面を描画します。
 	void DrawSurface();
@@ -65,6 +65,8 @@ public:
 	void SetReflectBackface(bool enabled) { mirror_.SetReflectBackface(enabled); }
 	bool IsReady() const { return reflectionTarget_.IsInitialized(); }
 	bool HasReflectionCapture() const { return hasReflectionCapture_; }
+	// 表示領域外の鏡への反射描画を省くため、鏡面が画角に重なる可能性を返します。
+	bool IsPotentiallyVisible(const Engine::Camera& camera) const;
 
 private:
 	// 既存のギズモは編集後にMirror面とColliderを再同期します。

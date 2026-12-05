@@ -9,6 +9,9 @@
 
 namespace
 {
+	// 鏡床に大きく映るPlayerの輪郭を保つ反射画像の幅・高さです。
+	constexpr uint32_t kMirrorFloorReflectionSize = 1024;
+
 	// JSONのBOXは全辺長、Colliderは半辺長なので、生成時と編集時で同じ変換を使います。
 	bool ApplyBoxColliderData(FixedMirror& mirror, const LevelLoader::ObjectData& data)
 	{
@@ -59,7 +62,7 @@ std::unique_ptr<FixedMirror> StageMirrorFactory::CreateMirrorFloor(
 		0.0f,
 		width,
 		height,
-		256)) {
+		kMirrorFloorReflectionSize)) {
 		return nullptr;
 	}
 	mirror->SetOrientation(-1.57079633f, 0.0f);
