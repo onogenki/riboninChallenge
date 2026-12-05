@@ -1,5 +1,6 @@
 #include "Stage1GameplaySmoke.h"
 
+#include "Camera.h"
 #include "CameraController.h"
 #include "CameraManager.h"
 #include "CarryableMirror.h"
@@ -66,6 +67,50 @@ public:
 
 namespace
 {
+	// 縦の鏡と鏡床で、鏡の手前だけが反射Cameraの描画範囲に入ることを確認します。
+	bool CheckReflectionClipPlane()
+	{
+		const auto check = [](const Vector3& cameraPosition, const Vector3& rotation,
+			const Vector3& normal, const Vector3& visible, const Vector3& hidden) {
+			Engine::Camera camera;
+			camera.SetTranslate(cameraPosition);
+			camera.SetRotate(rotation);
+			camera.SetFovY(0.6f);
+			camera.Update();
+			if (!camera.SetObliqueNearPlane({}, normal)) { return false; }
+			const auto& matrix = camera.GetViewProjectionMatrix();
+			const auto depth = [&matrix](const Vector3& point) {
+				return point.x * matrix.m[0][2] + point.y * matrix.m[1][2] +
+					point.z * matrix.m[2][2] + matrix.m[3][2];
+			};
+			return depth(visible) > 0.0f && depth(hidden) < 0.0f;
+		};
+		return check({ 0.0f, 0.0f, -5.0f }, {}, { 0.0f, 0.0f, 1.0f },
+			{ 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }) &&
+			check({ 0.0f, -5.0f, 0.0f }, { -1.2f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f },
+				{ 0.0f, 1.0f, 1.0f }, { 0.0f, -1.0f, 1.0f }) &&
+			check({ 5.0f, 0.0f, 0.0f }, { 0.0f, -1.57079633f, 0.0f }, { -1.0f, 0.0f, 0.0f },
+				{ -1.0f, 0.0f, 0.0f }, { 1.0f, 0.0f, 0.0f });
+	}
+
+	// 画面内・画面端・画面外・Cameraの後方で、鏡の更新対象を判定します。
+	bool CheckMirrorVisibility()
+	{
+		Engine::Camera camera;
+		camera.SetFovY(0.6f);
+		camera.Update();
+		FixedMirror mirror;
+		mirror.SetSurface({ 0.0f, 0.0f, 5.0f }, 0.0f, 2.0f, 2.0f);
+		const bool inside = mirror.IsPotentiallyVisible(camera);
+		const float screenEdge = 5.0f / camera.GetProjectionMatrix().m[0][0];
+		mirror.SetSurface({ screenEdge + 0.5f, 0.0f, 5.0f }, 0.0f, 2.0f, 2.0f);
+		const bool partial = mirror.IsPotentiallyVisible(camera);
+		mirror.SetSurface({ screenEdge + 10.0f, 0.0f, 5.0f }, 0.0f, 2.0f, 2.0f);
+		const bool outside = !mirror.IsPotentiallyVisible(camera);
+		mirror.SetSurface({ 0.0f, 0.0f, -5.0f }, 0.0f, 2.0f, 2.0f);
+		return inside && partial && outside && !mirror.IsPotentiallyVisible(camera);
+	}
+
 	// 共通ギミック経由でも、同じフレームのLightがSwitchへ届き初期化できるか確認します。
 	bool CheckGimmickDispatch()
 	{
@@ -1884,7 +1929,10 @@ void Stage1GameplaySmoke::FinishWhenReady()
 		return;
 	}
 
+	const bool reflectionClipPlane = CheckReflectionClipPlane();
+	const bool mirrorVisibility = CheckMirrorVisibility();
 	const bool success =
+		reflectionClipPlane && mirrorVisibility &&
 		gameplaySmokeSphereColliderApi_ &&
 		gameplaySmokePlayerMovementStates_ &&
 		gameplaySmokeStageMapColliderFlags_ &&
@@ -1943,7 +1991,9 @@ void Stage1GameplaySmoke::FinishWhenReady()
 	std::ofstream log("logs/stage1_gameplay_smoke.log", std::ios::trunc);
 	if (log) {
 		log << (success ? "SUCCESS" : "FAILURE")
-			<< ": sphereColliderApi=" << gameplaySmokeSphereColliderApi_
+			<< ": reflectionClipPlane=" << reflectionClipPlane
+			<< " mirrorVisibility=" << mirrorVisibility
+			<< " sphereColliderApi=" << gameplaySmokeSphereColliderApi_
 			<< " playerMovementStates=" << gameplaySmokePlayerMovementStates_
 			<< " stageMapColliderFlags=" << gameplaySmokeStageMapColliderFlags_
 			<< " stageMapTransformLookup=" << gameplaySmokeStageMapTransformLookup_

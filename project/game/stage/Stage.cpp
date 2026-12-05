@@ -1586,6 +1586,7 @@ void Stage::Draw()
 	reflectionContext.directXCommon = Engine::DirectXCommon::GetInstance();
 	reflectionContext.object3dCommon = object3dCommon_;
 	reflectionContext.activeCamera = cameraManager_ ? cameraManager_->GetActiveCamera() : nullptr;
+	reflectionContext.skyBox = skyBox_.get();
 	reflectionContext.sceneObjects = &sceneObjects_.GetObjects();
 	reflectionContext.stageMapRuntime = &stageMapRuntime_;
 	reflectionContext.fixedMirrors = &fixedMirrors_;

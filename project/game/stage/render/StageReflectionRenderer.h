@@ -10,6 +10,7 @@ namespace Engine { class DirectXCommon; }
 class FixedMirror;
 namespace Engine { class Object3d; }
 namespace Engine { class Object3dCommon; }
+namespace Engine { class SkyBox; }
 class Player;
 class StageHazardLights;
 class StageLightPuzzle;
@@ -24,6 +25,7 @@ public:
 		Engine::DirectXCommon* directXCommon = nullptr;
 		Engine::Object3dCommon* object3dCommon = nullptr;
 		Engine::Camera* activeCamera = nullptr;
+		Engine::SkyBox* skyBox = nullptr;
 		const std::vector<std::unique_ptr<Engine::Object3d>>* sceneObjects = nullptr;
 		StageMapRuntime* stageMapRuntime = nullptr;
 		const std::vector<std::unique_ptr<FixedMirror>>* fixedMirrors = nullptr;

@@ -120,7 +120,8 @@ private:
 	void UpdateGamepads();
 	void UpdateCurrentDevice();
 	void SearchGamepads();   // コントローラーを検索する関数を独立させる
-	int reSearchTimer_ = 0;  // 再検索までのフレームを数えるタイマー
+	// 最後に確認したWindowsの装置変更通知です。
+	uint64_t deviceChangeSerial_ = 0;
 
 	//WindowsAPI
 	WinApp* winApp_ = nullptr;

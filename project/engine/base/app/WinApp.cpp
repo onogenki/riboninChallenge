@@ -2,6 +2,7 @@
 
 #include "ImGuiManager.h"
 #include "Logger.h"
+#include <dbt.h>
 
 #pragma comment(lib, "winmm.lib")
 
@@ -18,6 +19,11 @@ LRESULT CALLBACK WinApp::WindowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
 		const CREATESTRUCT* createStruct = reinterpret_cast<CREATESTRUCT*>(lparam);
 		app = static_cast<WinApp*>(createStruct->lpCreateParams);
 		SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+	}
+	// 接続構成が変わった時だけ入力側に再検索を依頼します。
+	if (msg == WM_DEVICECHANGE && app &&
+		(wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE || wparam == DBT_DEVNODES_CHANGED)) {
+		++app->deviceChangeSerial_;
 	}
 	if (msg == WM_SIZE && app && app->windowMode_ != WindowMode::BorderlessFullscreen) {
 		app->windowMode_ = (wparam == SIZE_MAXIMIZED) ? WindowMode::Maximized : WindowMode::Windowed;

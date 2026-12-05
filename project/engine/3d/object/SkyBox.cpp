@@ -6,6 +6,7 @@
 #include "Object3dCommon.h"
 #include "Logger.h"
 #include <cassert>
+#include <utility>
 
 using namespace MyMath;
 
@@ -165,6 +166,10 @@ void SkyBox::ResetResources() {
     vertexBuffer_.Reset();
     indexBuffer_.Reset();
     transformationResource_.Reset();
+    for (UINT i = 0; i < kReflectionFrameCount; ++i) {
+        reflectionTransformationData_[i] = nullptr;
+        reflectionTransformationResources_[i].Reset();
+    }
     materialResource_.Reset();
     vertexBufferView_ = {};
     indexBufferView_ = {};
@@ -188,8 +193,38 @@ void SkyBox::Update() {
     transformationData_->WorldInverseTranspose = Transpose(Inverse(worldMatrix));
 }
 
-// SkyBoxを最初に描くSceneでも三角形の描画形式を確実に設定し、背景の描画漏れを防ぎます。
+// 通常Cameraの行列を使い、Sceneの背景を描画します。
 void SkyBox::Draw() {
+    if (!transformationResource_) { return; }
+    DrawWithTransform(transformationResource_->GetGPUVirtualAddress());
+}
+
+// GPUが通常画面の行列を読む間も上書きしないよう、反射Camera用の行列を別に固定します。
+void SkyBox::DrawForCamera(const Engine::Camera& camera) {
+    if (!dxCommon_) { return; }
+    const UINT frameIndex = dxCommon_->GetFrameIndex();
+    if (frameIndex >= kReflectionFrameCount) { return; }
+    if (!reflectionTransformationResources_[frameIndex]) {
+        auto resource = dxCommon_->CreateBufferResource(sizeof(TransformationMatrix));
+        TransformationMatrix* mapped = nullptr;
+        if (!resource || FAILED(resource->Map(0, nullptr, reinterpret_cast<void**>(&mapped))) || !mapped) {
+            Logger::Log("SkyBox reflection: transformation buffer creation or mapping failed.");
+            return;
+        }
+        reflectionTransformationResources_[frameIndex] = std::move(resource);
+        reflectionTransformationData_[frameIndex] = mapped;
+    }
+    const Matrix4x4 world = MakeAffineMatrix(
+        { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.0f, 0.0f }, camera.GetTranslate());
+    TransformationMatrix& transform = *reflectionTransformationData_[frameIndex];
+    transform.World = world;
+    transform.WVP = Multiply(world, camera.GetViewProjectionMatrix());
+    transform.WorldInverseTranspose = Transpose(Inverse(world));
+    DrawWithTransform(reflectionTransformationResources_[frameIndex]->GetGPUVirtualAddress());
+}
+
+// SkyBoxを最初に描くSceneでも三角形の描画形式を確実に設定し、背景の描画漏れを防ぎます。
+void SkyBox::DrawWithTransform(D3D12_GPU_VIRTUAL_ADDRESS transformAddress) {
     // コマンドリストの取得
     ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
 
@@ -203,7 +238,7 @@ void SkyBox::Draw() {
     commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     // ピクセルシェーダー側
-    commandList->SetGraphicsRootConstantBufferView(0, transformationResource_->GetGPUVirtualAddress());
+    commandList->SetGraphicsRootConstantBufferView(0, transformAddress);
     commandList->SetGraphicsRootConstantBufferView(1, materialResource_->GetGPUVirtualAddress());
 
     // キューブマップテクスチャのバインド（レジスタ t0 にSRVハンドルをセット）

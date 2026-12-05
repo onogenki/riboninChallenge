@@ -67,6 +67,7 @@ bool FixedMirror::Initialize(
 		safeTextureSize);
 }
 
+// 本編Cameraを鏡面で反転し、画角と描画境界を合わせた反射Cameraを作ります。
 void FixedMirror::UpdateReflectionCamera(const Engine::Camera& sourceCamera, const Vector3& sourceForward)
 {
 	// 通常Cameraの位置と正面方向を鏡面で反転します。
@@ -78,10 +79,18 @@ void FixedMirror::UpdateReflectionCamera(const Engine::Camera& sourceCamera, con
 
 	reflectionCamera_.SetTranslate(reflectionPosition);
 	reflectionCamera_.SetRotate({ reflectionPitch, reflectionYaw, 0.0f });
+	// 通常Cameraの画角と一致させ、画面内の鏡が反射画像の範囲外にならないようにします。
+	const float projectionY = sourceCamera.GetProjectionMatrix().m[1][1];
+	if (projectionY > 0.0f) { reflectionCamera_.SetFovY(2.0f * std::atan(1.0f / projectionY)); }
 	reflectionCamera_.SetAspectRatio(
 		static_cast<float>(reflectionTarget_.GetWidth()) /
 		static_cast<float>(reflectionTarget_.GetHeight()));
 	reflectionCamera_.Update();
+	// 鏡の向こうにある壁や床を除き、見ている側の景色だけを反射Textureに描きます。
+	const Vector3 cameraOffset = Subtract(sourceCamera.GetTranslate(), mirror_.GetCenter());
+	const Vector3 clipNormal = Dot(cameraOffset, mirror_.GetNormal()) >= 0.0f
+		? mirror_.GetNormal() : Multiply(-1.0f, mirror_.GetNormal());
+	reflectionCamera_.SetObliqueNearPlane(mirror_.GetCenter(), clipNormal);
 }
 
 void FixedMirror::SyncVisualAndCollider()
@@ -131,9 +140,34 @@ void FixedMirror::SetColliderShape(const Vector3& localCenter, const Vector3& lo
 	SyncVisualAndCollider();
 }
 
-void FixedMirror::BeginReflection(D3D12_CPU_DESCRIPTOR_HANDLE depthStencilHandle)
+// 画面端に一部だけ見える鏡も残し、四隅すべてが同じ画面外にある時だけ除外します。
+bool FixedMirror::IsPotentiallyVisible(const Engine::Camera& camera) const
 {
-	reflectionTarget_.Begin(depthStencilHandle);
+	const auto& transform = object_.GetTransform();
+	const Matrix4x4 world = MakeAffineMatrix(transform.scale, transform.rotate, transform.translate);
+	const Matrix4x4 clip = Multiply(world, camera.GetViewProjectionMatrix());
+	bool outside[6]{ true, true, true, true, true, true };
+	for (float x : { -1.1f, 1.1f }) {
+		for (float y : { -1.1f, 1.1f }) {
+			const float cx = x * clip.m[0][0] + y * clip.m[1][0] + clip.m[3][0];
+			const float cy = x * clip.m[0][1] + y * clip.m[1][1] + clip.m[3][1];
+			const float cz = x * clip.m[0][2] + y * clip.m[1][2] + clip.m[3][2];
+			const float cw = x * clip.m[0][3] + y * clip.m[1][3] + clip.m[3][3];
+			if (!std::isfinite(cx) || !std::isfinite(cy) || !std::isfinite(cz) || !std::isfinite(cw)) { return true; }
+			outside[0] &= cx < -cw;
+			outside[1] &= cx > cw;
+			outside[2] &= cy < -cw;
+			outside[3] &= cy > cw;
+			outside[4] &= cz < 0.0f;
+			outside[5] &= cz > cw;
+		}
+	}
+	return !std::any_of(std::begin(outside), std::end(outside), [](bool value) { return value; });
+}
+
+void FixedMirror::BeginReflection()
+{
+	reflectionTarget_.Begin();
 }
 
 void FixedMirror::EndReflection()

@@ -12,6 +12,8 @@ public:
 
 	// 位置・向きと画角から描画用行列を更新します。Setterの後、描画前に呼びます。
 	void Update();
+	// 更新済み投影の手前境界をワールド空間の平面に合わせ、平面の正側だけを描きます。
+	bool SetObliqueNearPlane(const Vector3& point, const Vector3& normal);
 
 	// 描画側が更新済みのCamera値を読むため、内部状態を変更できない参照で返します。
 	const Transform& GetTransform() const { return transform_; }
