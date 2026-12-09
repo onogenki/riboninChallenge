@@ -1,4 +1,4 @@
-#include "StageReflectionRenderer.h"
+﻿#include "StageReflectionRenderer.h"
 
 #include "Camera.h"
 #include "CarryableMirror.h"
@@ -75,6 +75,8 @@ void StageReflectionRenderer::DrawOne(Context& context, size_t& reflectionUpdate
 			context.player->UpdateCameraForDraw(&reflectionCamera);
 			context.player->Draw();
 		}
+		// 発射元も鏡の反射Cameraで描いた後、光線を重ねます。
+		context.hazardLights->DrawSourceModels(reflectionCamera);
 		context.hazardLights->Draw(reflectionCamera);
 
 		fixedMirror->EndReflection();

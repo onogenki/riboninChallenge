@@ -65,6 +65,8 @@ public:
 		float pointIntensity = 5.0f;
 		float pointRadius = 20.0f;
 		float pointDecay = 1.0f;
+		// 横移動Lightの発射元モデルに使う、全発射元共通の大きさです。
+		float moveLightScale = 1.0f;
 		// JSONのspot_lightsへ書いた順番で、Stage1の共有SpotLightとして使用します。
 		std::vector<SpotLightData> spotLights;
 	};

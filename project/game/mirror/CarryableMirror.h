@@ -46,7 +46,8 @@ public:
 		bool isAiming = false,
 		float horizontalAimInput = 0.0f,
 		bool isRightMouseHeld = false,
-		float verticalAimInput = 0.0f);
+		float verticalAimInput = 0.0f,
+		bool isPlayerMoving = false);
 
 	// 通常描画と鏡への映り込みに必要な操作だけを公開します。
 	void PrepareRender(const Object3dRenderContext& context);
@@ -59,6 +60,14 @@ public:
 	// 床・壁一覧やLaser遮蔽へ渡す、持てる鏡のOBB形状データを返します。
 	const MyMath::OBB& GetObb() const { return collider_.GetShape(); }
 	bool IsCarried() const { return isCarried_; }
+	// 注目解除は横持ちへの切替時にも必要です。
+	bool IsHorizontalHeld() const { return isCarried_ && isHorizontalHoldMode_; }
+	// 横持ちから縦へ戻すだけにし、この操作では構えません。
+	void ReturnToVerticalHold() { isHorizontalHoldMode_ = false; horizontalReturnActive_ = false; horizontalTilt_ = 0.0f; }
+	// 画面上のマウス位置から求めた縦鏡の角度を、安全な可動域へ収めます。
+	void SetVerticalAimOffset(float offset, float pitch);
+	float GetMaximumVerticalAimOffset() const { return maxAimYawOffset_; }
+	float GetMaximumVerticalAimPitch() const { return maxAimPitch_; }
 	// 未出現の鏡を描画・当たり判定・反射に参加させません。
 	bool IsActive() const { return isActive_; }
 	void SetActive(bool active);
@@ -78,6 +87,8 @@ public:
 	void SetDroppedPosition(const Vector3& position);
 	// 読み込んだStageの開始位置を保存し、置かれている時だけ配置も反映します。
 	void SetStartPosition(const Vector3& position);
+	// 到達時は現在の配置を保ち、死亡・E操作の復帰先だけ更新します。
+	void SetRespawnPosition(const Vector3& position) { startPosition_ = position; }
 	// 死亡復帰時に所持・構え・傾きを消し、見た目とColliderを開始位置へ戻します。
 	void ResetForRespawn();
 	// 新しいStageでは所持履歴も初期化します。
@@ -99,27 +110,43 @@ private:
 	// 横持ちから置いた直後の鏡も、同じ位置から拾い直せる距離です。
 	float pickupDistance_ = 4.0f;
 	HoldSettings holdSettings_{};
+	// 縦持ちの距離は構え中に近付き、離した後は通常距離へ滑らかに戻ります。
+	float currentVerticalDistance_ = 2.5f;
+	// 構え解除後、移動か横持ちまで直前の縦構えを保ちます。
+	bool keepReleasedGuardPose_ = false;
+	bool wasVerticalAiming_ = false;
+	float releasedGuardDistance_ = 2.5f;
 	// Playerが旋回した時に、鏡が目標方向へ追従する速さです。
 	float holdTurnFollowSpeed_ = 9.0f;
 	// 左クリック中にMouseを動かした時、MirrorをPlayerの前方で横へ回す速さです。
 	float aimSensitivity_ = 0.012f;
 	// MirrorはPlayerの真横までは回らないよう、前方を中心とした範囲に制限します。
 	float maxAimYawOffset_ = 1.00f;
-	// Playerの正面から見たMirrorの左右角度です。左クリックを離すと正面へ戻ります。
+	// Playerの正面から見たMirrorの左右角度です。解除後も停止中は保持します。
 	float aimYawOffset_ = 0.0f;
+	// 縦構えの上下位置をPlayerの周囲に沿わせます。
+	float aimPitch_ = 0.0f;
+	float currentAimPitch_ = 0.0f;
+	float maxAimPitch_ = 0.70f;
 	// 右クリックで寝かせて持つ状態です。左クリック中は通常のガード状態へ戻ります。
 	bool isHorizontalHoldMode_ = false;
+	// 移動開始で復帰を始め、止まっても初期位置まで補間を続けます。
+	bool horizontalReturnActive_ = false;
 	// trueなら鏡面の表側を上へ、falseなら下へ向けます。
 	// 最初の右クリックでは上向きになるよう、初期値は下向きにします。
 	bool isHorizontalFacingUp_ = false;
 	// 右クリック中のMouse上下移動で加える、水平Mirrorの傾きです。
 	float horizontalTilt_ = 0.0f;
-	float horizontalTiltMouseSensitivity_ = 0.006f;
-	float maxHorizontalTilt_ = 0.85f;
+	// 横持ちへ切り替えた時の初期角度です。0なら水平です。
+	float horizontalInitialTilt_ = 0.0f;
+	float horizontalTiltMouseSensitivity_ = 0.005f;
+	float maxHorizontalTilt_ = 1.30f;
 	// 右クリックを短く離した時だけ、上向き・下向きの切替として扱います。
 	float rightMouseHoldTime_ = 0.0f;
 	float rightMouseClickThreshold_ = 0.22f;
 	bool wasRightMouseHeld_ = false;
+	// 短時間でもMouseを動かした時は、表裏の切替ではなく照準操作として扱います。
+	float rightMouseMovement_ = 0.0f;
 	bool isActive_ = true;
 	bool isCarried_ = false;
 	bool hasBeenCarried_ = false;

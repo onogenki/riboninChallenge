@@ -4,8 +4,25 @@
 #include "DirectXCommon.h"
 #include "MyMath.h"
 #include <algorithm>
+#include <cmath>
 
 using namespace MyMath;
+
+namespace
+{
+	// Lightの先端から有限の鏡面までの距離を求め、先端に近い位置を予告します。
+	float FindMirrorGap(const LaserSegment& segment, const Vector3& center,
+		const Vector3& right, const Vector3& up, float halfWidth, float halfHeight,
+		float maximumGap, float& mirrorX, float& mirrorY)
+	{
+		const Vector3 offset = Subtract(segment.end, center);
+		mirrorX = std::clamp(Dot(offset, right), -halfWidth, halfWidth);
+		mirrorY = std::clamp(Dot(offset, up), -halfHeight, halfHeight);
+		const Vector3 closest = Add(Multiply(mirrorX, right), Multiply(mirrorY, up));
+		const float gap = Length(Subtract(offset, closest));
+		return (std::min)(gap, maximumGap + 1.0f);
+	}
+}
 
 bool LaserRenderer::Initialize(Engine::DirectXCommon* dxCommon, size_t maximumSegmentCount)
 {
@@ -31,7 +48,7 @@ bool LaserRenderer::CreateDrawResources(DrawResources& resources)
 {
 	resources.vertexResource = dxCommon_->CreateBufferResource(
 		// 一本のLightを二枚の板で交差させ、どの方向から見ても円柱に近い太さに見せます。
-		sizeof(Vertex) * maximumSegmentCount_ * 12);
+		sizeof(Vertex) * maximumSegmentCount_ * 18);
 	resources.constantResource = dxCommon_->CreateBufferResource(sizeof(ConstantData));
 	if (!resources.vertexResource || !resources.constantResource) {
 		return false;
@@ -43,7 +60,7 @@ bool LaserRenderer::CreateDrawResources(DrawResources& resources)
 	}
 
 	resources.vertexBufferView.BufferLocation = resources.vertexResource->GetGPUVirtualAddress();
-	resources.vertexBufferView.SizeInBytes = static_cast<UINT>(sizeof(Vertex) * maximumSegmentCount_ * 12);
+	resources.vertexBufferView.SizeInBytes = static_cast<UINT>(sizeof(Vertex) * maximumSegmentCount_ * 18);
 	resources.vertexBufferView.StrideInBytes = sizeof(Vertex);
 	return true;
 }
@@ -108,43 +125,77 @@ void LaserRenderer::Draw(const std::vector<LaserSegment>& segments, const Engine
 		} else {
 			side = Normalize(side);
 		}
-		const float halfWidth = (std::max)(beamWidth_, 0.001f) * 0.5f;
+		const float halfWidth = (std::max)(beamWidth_ * segment.widthScale, 0.001f) * 0.5f;
 		side = Multiply(halfWidth, side);
 
+		// 反射点では細い幅を引き継ぎ、鏡を光源と見間違えないようにします。
+		const float ratio = std::clamp(endWidthRatio_, 0.05f, 1.0f);
+		const bool reflected = index > 0 && segments[index - 1].hitMirror &&
+			Length(Subtract(segment.start, segments[index - 1].end)) <= 0.02f;
+		// 速度が元へ戻るにつれて光線の色も元に戻せるよう、強さを頂点ごとに渡します。
+		const float colorStrength = 1.0f - std::clamp(segment.slowVisualAmount, 0.0f, 1.0f);
 		auto appendQuad = [&](const Vector3& quadSide) {
+			// 始点の幅は保ち、必要な光だけ先端を細くして発射方向を示します。
+			const Vector3 startSide = Multiply(reflected ? ratio : 1.0f, quadSide);
+			const Vector3 endSide = Multiply(ratio, quadSide);
 			const Vector3 startLeft{
-				segment.start.x - quadSide.x,
-				segment.start.y - quadSide.y,
-				segment.start.z - quadSide.z,
+				segment.start.x - startSide.x,
+				segment.start.y - startSide.y,
+				segment.start.z - startSide.z,
 			};
 			const Vector3 startRight{
-				segment.start.x + quadSide.x,
-				segment.start.y + quadSide.y,
-				segment.start.z + quadSide.z,
+				segment.start.x + startSide.x,
+				segment.start.y + startSide.y,
+				segment.start.z + startSide.z,
 			};
 			const Vector3 endLeft{
-				segment.end.x - quadSide.x,
-				segment.end.y - quadSide.y,
-				segment.end.z - quadSide.z,
+				segment.end.x - endSide.x,
+				segment.end.y - endSide.y,
+				segment.end.z - endSide.z,
 			};
 			const Vector3 endRight{
-				segment.end.x + quadSide.x,
-				segment.end.y + quadSide.y,
-				segment.end.z + quadSide.z,
+				segment.end.x + endSide.x,
+				segment.end.y + endSide.y,
+				segment.end.z + endSide.z,
 			};
 			const Vertex quadVertices[6]{
-				{ { startLeft.x, startLeft.y, startLeft.z, 1.0f }, 0.0f, 0.0f },
-				{ { startRight.x, startRight.y, startRight.z, 1.0f }, 1.0f, 0.0f },
-				{ { endRight.x, endRight.y, endRight.z, 1.0f }, 1.0f, 1.0f },
-				{ { startLeft.x, startLeft.y, startLeft.z, 1.0f }, 0.0f, 0.0f },
-				{ { endRight.x, endRight.y, endRight.z, 1.0f }, 1.0f, 1.0f },
-				{ { endLeft.x, endLeft.y, endLeft.z, 1.0f }, 0.0f, 1.0f },
+				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, 0.0f },
+				{ { startRight.x, startRight.y, startRight.z, colorStrength }, 1.0f, 0.0f },
+				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, 1.0f },
+				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, 0.0f },
+				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, 1.0f },
+				{ { endLeft.x, endLeft.y, endLeft.z, colorStrength }, 0.0f, 1.0f },
 			};
 			for (const Vertex& vertex : quadVertices) {
 				resources.mappedVertices[drawVertexCount++] = vertex;
 			}
 		};
 		appendQuad(side);
+		// 発射元にカメラを向いた円形のにじみを描き、反射点は発射元として扱いません。
+		if (sourceMarkerEnabled_ && !reflected) {
+			// 光線中央ではなく発射元からCameraを見ることで、近くでも円が傾かないようにします。
+			Vector3 towardCamera = Subtract(camera.GetTranslate(), segment.start);
+			if (Length(towardCamera) <= 0.0001f) { towardCamera = { 0.0f, 0.0f, 1.0f }; }
+			towardCamera = Normalize(towardCamera);
+			Vector3 markerRight = Cross({ 0.0f, 1.0f, 0.0f }, towardCamera);
+			if (Length(markerRight) <= 0.0001f) { markerRight = { 1.0f, 0.0f, 0.0f }; }
+			markerRight = Multiply(beamWidth_ * 1.35f * sourceMarkerScale_, Normalize(markerRight));
+			const Vector3 markerUp = Multiply(beamWidth_ * 1.35f * sourceMarkerScale_, Normalize(Cross(towardCamera, markerRight)));
+			const Vector3 bottomLeft = Subtract(Subtract(segment.start, markerRight), markerUp);
+			const Vector3 bottomRight = Subtract(Add(segment.start, markerRight), markerUp);
+			const Vector3 topLeft = Add(Subtract(segment.start, markerRight), markerUp);
+			const Vector3 topRight = Add(Add(segment.start, markerRight), markerUp);
+			// texcoordYの2以上は発射元の円形表示としてPixelShaderへ伝えます。
+			const Vertex markerVertices[6]{
+				{ { bottomLeft.x, bottomLeft.y, bottomLeft.z, 1.0f }, 0.0f, 2.0f },
+				{ { bottomRight.x, bottomRight.y, bottomRight.z, 1.0f }, 1.0f, 2.0f },
+				{ { topRight.x, topRight.y, topRight.z, 1.0f }, 1.0f, 3.0f },
+				{ { bottomLeft.x, bottomLeft.y, bottomLeft.z, 1.0f }, 0.0f, 2.0f },
+				{ { topRight.x, topRight.y, topRight.z, 1.0f }, 1.0f, 3.0f },
+				{ { topLeft.x, topLeft.y, topLeft.z, 1.0f }, 0.0f, 3.0f },
+			};
+			for (const Vertex& vertex : markerVertices) { resources.mappedVertices[drawVertexCount++] = vertex; }
+		}
 		if (!softGlowMode_) {
 			// 通常Laserは直角の板を足し、どの方向からも線の太さを見せます。
 			Vector3 crossSide = Cross(beamDirection, side);
@@ -157,6 +208,7 @@ void LaserRenderer::Draw(const std::vector<LaserSegment>& segments, const Engine
 	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
 	resources.mappedConstantData->color = color_;
 	resources.mappedConstantData->softGlowMode = softGlowMode_ ? 1.0f : 0.0f;
+	resources.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
 
 	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
 	commandList->SetGraphicsRootSignature(rootSignature_.Get());
@@ -165,6 +217,181 @@ void LaserRenderer::Draw(const std::vector<LaserSegment>& segments, const Engine
 	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
 	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
 	commandList->DrawInstanced(static_cast<UINT>(drawVertexCount), 1, 0, 0);
+
+	// 減速した光だけに暗い色を重ね、加算合成では表現できない濃さを出します。
+	const bool hasSlowBeam = !softGlowMode_ && std::any_of(segments.begin(), segments.begin() + drawSegmentCount,
+		[](const LaserSegment& segment) { return segment.slowVisualAmount > 0.0f; });
+	if (hasSlowBeam && slowDarkPipelineState_) {
+		const D3D12_VERTEX_BUFFER_VIEW beamView = resources.vertexBufferView;
+		if (frame.nextDraw == frame.draws.size()) {
+			frame.draws.emplace_back();
+			if (!CreateDrawResources(frame.draws.back())) { frame.draws.pop_back(); return; }
+		}
+		DrawResources& overlay = frame.draws[frame.nextDraw++];
+		if (!overlay.mappedConstantData) { return; }
+		overlay.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+		overlay.mappedConstantData->color = color_;
+		overlay.mappedConstantData->softGlowMode = 2.0f;
+		overlay.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
+		commandList->SetPipelineState(slowDarkPipelineState_.Get());
+		commandList->IASetVertexBuffers(0, 1, &beamView);
+		commandList->SetGraphicsRootConstantBufferView(0, overlay.constantResource->GetGPUVirtualAddress());
+		commandList->DrawInstanced(static_cast<UINT>(drawVertexCount), 1, 0, 0);
+
+		// 光線より広いCamera向きの面に、光から離れた白い風だけを描きます。
+		if (frame.nextDraw == frame.draws.size()) {
+			frame.draws.emplace_back();
+			if (!CreateDrawResources(frame.draws.back())) { frame.draws.pop_back(); return; }
+		}
+		DrawResources& wind = frame.draws[frame.nextDraw++];
+		if (!wind.mappedVertices || !wind.mappedConstantData) { return; }
+		size_t windCount = 0;
+		for (size_t index = 0; index < drawSegmentCount; ++index) {
+			const LaserSegment& segment = segments[index];
+			if (segment.slowVisualAmount <= 0.0f) { continue; }
+			const Vector3 direction = Subtract(segment.end, segment.start);
+			if (Length(direction) <= 0.0001f) { continue; }
+			const Vector3 center = Multiply(0.5f, Add(segment.start, segment.end));
+			Vector3 side = Cross(Normalize(direction), Subtract(camera.GetTranslate(), center));
+			if (Length(side) <= 0.0001f) { side = Cross(Normalize(direction), { 0.0f, 1.0f, 0.0f }); }
+			if (Length(side) <= 0.0001f) { side = { 1.0f, 0.0f, 0.0f }; }
+			side = Multiply((std::max)(beamWidth_ * segment.widthScale, 0.001f) * 1.6f, Normalize(side));
+			const Vector3 a = Subtract(segment.start, side), b = Add(segment.start, side);
+			const Vector3 c = Add(segment.end, side), d = Subtract(segment.end, side);
+			const float strength = 1.0f - std::clamp(segment.slowVisualAmount, 0.0f, 1.0f);
+			// 終点が鏡で切られても、風は光源からの距離で同じ位置に保ちます。
+			const float windLength = Length(direction);
+			const Vertex vertices[6]{
+				{ {a.x,a.y,a.z,strength},0.0f,0.0f }, { {b.x,b.y,b.z,strength},1.0f,0.0f },
+				{ {c.x,c.y,c.z,strength},1.0f,windLength }, { {a.x,a.y,a.z,strength},0.0f,0.0f },
+				{ {c.x,c.y,c.z,strength},1.0f,windLength }, { {d.x,d.y,d.z,strength},0.0f,windLength },
+			};
+			for (const Vertex& vertex : vertices) { wind.mappedVertices[windCount++] = vertex; }
+		}
+		wind.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+		wind.mappedConstantData->color = color_;
+		wind.mappedConstantData->softGlowMode = 3.0f;
+		wind.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
+		commandList->SetPipelineState(graphicsPipelineState_.Get());
+		commandList->IASetVertexBuffers(0, 1, &wind.vertexBufferView);
+		commandList->SetGraphicsRootConstantBufferView(0, wind.constantResource->GetGPUVirtualAddress());
+		commandList->DrawInstanced(static_cast<UINT>(windCount), 1, 0, 0);
+	}
+}
+
+
+// 近づいた光と接触点を鏡面に描き、鏡の端では光が外にはみ出さないよう切り取ります。
+void LaserRenderer::DrawMirrorImpacts(
+	const std::vector<LaserSegment>& segments,
+	const Mirror& mirror,
+	const Vector3& playerPosition,
+	int mirrorSlot,
+	const Engine::Camera& camera)
+{
+	if (!dxCommon_ || segments.empty()) { return; }
+	const UINT frameIndex = dxCommon_->GetFrameIndex();
+	if (frameIndex >= kFrameSlotCount) { return; }
+	FrameResources& frame = frameResources_[frameIndex];
+	if (frame.serial != dxCommon_->GetFrameSerial()) {
+		frame.serial = dxCommon_->GetFrameSerial();
+		frame.nextDraw = 0;
+	}
+	if (frame.nextDraw == frame.draws.size()) {
+		frame.draws.emplace_back();
+		if (!CreateDrawResources(frame.draws.back())) { return; }
+	}
+	DrawResources& resources = frame.draws[frame.nextDraw];
+	if (!resources.mappedVertices || !resources.mappedConstantData) { return; }
+
+	const Vector3 center = mirror.GetCenter();
+	const Vector3 normal = mirror.GetNormal();
+	const Vector3 referenceAxis = std::abs(Dot(normal, Vector3{ 0.0f, 1.0f, 0.0f })) > 0.99f
+		? Vector3{ 1.0f, 0.0f, 0.0f } : Vector3{ 0.0f, 1.0f, 0.0f };
+	const Vector3 right = Normalize(Cross(referenceAxis, normal));
+	const Vector3 up = Normalize(Cross(normal, right));
+	// PlayerとCameraが反対側でも鏡本体に隠れないよう、見えている面へ同じ位置を描きます。
+	const float cameraSide = Dot(Subtract(camera.GetTranslate(), center), normal);
+	const float playerSide = Dot(Subtract(playerPosition, center), normal);
+	const float side = (std::abs(cameraSide) > 0.0001f ? cameraSide : playerSide) >= 0.0f ? 1.0f : -1.0f;
+	const Vector3 surfaceCenter = Add(center, Multiply(0.025f * side, normal));
+	const float halfWidth = mirror.GetWidth() * 0.5f;
+	const float halfHeight = mirror.GetHeight() * 0.5f;
+	// Playerの予兆距離3.0より短くし、鏡に近づいた時だけ表示します。
+	constexpr float warningDistance = 2.0f;
+	size_t count = 0;
+	for (size_t index = 0; index < segments.size() && index < maximumSegmentCount_; ++index) {
+		const LaserSegment& segment = segments[index];
+		// 反射後の線は接触点から始まるため、同じ光を二重に表示しません。
+		if (index > 0 && segments[index - 1].impactMirrorSlot == mirrorSlot &&
+			Length(Subtract(segment.start, segments[index - 1].end)) <= 0.02f) { continue; }
+		float hitX = 0.0f, hitY = 0.0f, strength = 1.0f;
+		if (segment.impactMirrorSlot == mirrorSlot) {
+			const Vector3 offset = Subtract(segment.end, center);
+			hitX = Dot(offset, right);
+			hitY = Dot(offset, up);
+		} else {
+			const float gap = FindMirrorGap(segment, center, right, up, halfWidth, halfHeight, warningDistance, hitX, hitY);
+			strength = std::clamp(1.0f - gap / warningDistance, 0.0f, 1.0f);
+			strength = strength * strength * (3.0f - 2.0f * strength);
+			if (strength <= 0.001f) { continue; }
+		}
+		// 淡いLight色の予兆を先に描き、接触中はその上にLight色の点を重ねます。
+		const bool isImpact = segment.impactMirrorSlot == mirrorSlot;
+		// 鏡面に投影したLightが縦・横のどちらに長いかで、予兆の楕円の向きを選びます。
+		const Vector3 beam = Subtract(segment.end, segment.start);
+		const bool verticalBeam = std::abs(Dot(beam, up)) >= std::abs(Dot(beam, right));
+		// 先端側へ向かって予兆を広げるため、鏡面上の進行方向を渡します。
+		const int glowDirection = verticalBeam ? (Dot(beam, up) >= 0.0f ? 1 : 0) : (Dot(beam, right) >= 0.0f ? 3 : 2);
+		for (int layer = 0; layer < (isImpact ? 2 : 1); ++layer) {
+			const float shortRadius = layer == 0 ? 0.85f + 0.65f * strength : 0.32f;
+			const float longRadius = layer == 0 ? 1.35f + 1.0f * strength : 0.32f;
+			const float radiusX = verticalBeam ? shortRadius : longRadius;
+			const float radiusY = verticalBeam ? longRadius : shortRadius;
+			const float x0 = (std::max)(-halfWidth, hitX - radiusX);
+			const float x1 = (std::min)(halfWidth, hitX + radiusX);
+			const float y0 = (std::max)(-halfHeight, hitY - radiusY);
+			const float y1 = (std::min)(halfHeight, hitY + radiusY);
+			if (x0 >= x1 || y0 >= y1) { continue; }
+			const auto point = [&](float x, float y) {
+				return Add(Add(surfaceCenter, Multiply(x, right)), Multiply(y, up));
+			};
+			const Vector3 bl = point(x0, y0);
+			const Vector3 br = point(x1, y0);
+			const Vector3 tr = point(x1, y1);
+			const Vector3 tl = point(x0, y1);
+			const float u0 = 0.5f + (x0 - hitX) / (2.0f * radiusX);
+			const float u1 = 0.5f + (x1 - hitX) / (2.0f * radiusX);
+			const float v0 = 4.5f + static_cast<float>(glowDirection) + (y0 - hitY) / (2.0f * radiusY);
+			const float v1 = 4.5f + static_cast<float>(glowDirection) + (y1 - hitY) / (2.0f * radiusY);
+			// 負の強さは接触点を表し、淡い予兆とLight色の中心を描き分けます。
+			const float visualIntensity = layer == 0 ? strength : -strength;
+			const Vertex vertices[6]{
+				{ { bl.x, bl.y, bl.z, visualIntensity }, u0, v0 },
+				{ { br.x, br.y, br.z, visualIntensity }, u1, v0 },
+				{ { tr.x, tr.y, tr.z, visualIntensity }, u1, v1 },
+				{ { bl.x, bl.y, bl.z, visualIntensity }, u0, v0 },
+				{ { tr.x, tr.y, tr.z, visualIntensity }, u1, v1 },
+				{ { tl.x, tl.y, tl.z, visualIntensity }, u0, v1 },
+			};
+			for (size_t vertexIndex = 0; vertexIndex < 6; ++vertexIndex) {
+				resources.mappedVertices[count * 6 + vertexIndex] = vertices[vertexIndex];
+			}
+			++count;
+		}
+	}
+	if (count == 0) { return; }
+	++frame.nextDraw;
+	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+	resources.mappedConstantData->color = color_;
+	resources.mappedConstantData->softGlowMode = 0.0f;
+	resources.mappedConstantData->sourceMarkerTime = 0.0f;
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(rootSignature_.Get());
+	commandList->SetPipelineState(graphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
+	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
+	commandList->DrawInstanced(static_cast<UINT>(count * 6), 1, 0, 0);
 }
 
 bool LaserRenderer::CreateRootSignature()
@@ -258,5 +485,10 @@ bool LaserRenderer::CreateGraphicsPipeline()
 	const HRESULT result = dxCommon_->GetDevice()->CreateGraphicsPipelineState(
 		&pipelineDesc,
 		IID_PPV_ARGS(&graphicsPipelineState_));
-	return SUCCEEDED(result);
+	if (FAILED(result)) { return false; }
+	// 減速中の色だけ背景に重ねるため、通常の加算描画とは合成方法を分けます。
+	pipelineDesc.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+	pipelineDesc.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+	return SUCCEEDED(dxCommon_->GetDevice()->CreateGraphicsPipelineState(
+		&pipelineDesc, IID_PPV_ARGS(&slowDarkPipelineState_)));
 }

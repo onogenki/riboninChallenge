@@ -1,6 +1,9 @@
 #include "Stage.h"
 
 #include "CarryableMirror.h"
+#include "Camera.h"
+#include "CameraManager.h"
+#include "StageHazardLights.h"
 #include "Collision.h"
 #include "DirectXCommon.h"
 #include "FixedMirror.h"
@@ -12,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 using namespace MyMath;
 
@@ -40,22 +44,69 @@ void Stage::UpdateMirrorGameplay()
 	const bool mirrorInteract = UpdateMirrorInteraction(
 		interactPressed, eHeld, Engine::DirectXCommon::GetInstance()->GetDeltaTime());
 	const bool wasCarried = carryableMirror_->IsCarried();
+	// 横持ちから縦へ戻すクリックと、次の構え操作を区別します。
+	const bool leftHeld = input->IsMouseButtonPressed(0);
+	if (!leftHeld) { waitForVerticalGuardRelease_ = false; }
+	if (isMouseOverGameView && leftHeld && carryableMirror_->IsHorizontalHeld()) {
+		carryableMirror_->ReturnToVerticalHold();
+		waitForVerticalGuardRelease_ = true;
+	}
 	// 左クリックは縦向きの盾、右クリックの短押しは水平Mirrorの表裏切替に使用します。
 	const bool isMirrorAiming =
 		isMouseOverGameView &&
-		carryableMirror_->IsCarried() &&
-		input->IsMouseButtonPressed(0);
+		carryableMirror_->IsCarried() && !waitForVerticalGuardRelease_ &&
+		leftHeld;
 	const bool isHorizontalMirrorHeld =
 		isMouseOverGameView &&
 		carryableMirror_->IsCarried() &&
 		input->IsMouseButtonPressed(1);
-	const float mirrorAimMouseX = (isMirrorAiming || isHorizontalMirrorHeld)
+	float mirrorAimMouseX = (isMirrorAiming || isHorizontalMirrorHeld)
 		? static_cast<float>(input->GetMouseX())
 		: 0.0f;
 	// 右クリック中はMouse横移動で左右へ向け、Mouse縦移動で水平Mirrorを前後へ傾けます。
 	const float mirrorAimMouseY = isHorizontalMirrorHeld
 		? static_cast<float>(input->GetMouseY())
 		: 0.0f;
+	// 縦構えでは可動範囲の鏡位置を画面へ投影し、マウスに最も近い位置を選びます。
+	// 円弧上に制限するため、鏡・反射面・ColliderがPlayerから離れず一緒に動きます。
+	if (isMirrorAiming && (input->TriggerMouseButton(0) || input->GetMouseX() != 0 || input->GetMouseY() != 0) &&
+		cameraManager_ && cameraManager_->GetActiveCamera()) {
+		float x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
+		if (!ImGuiManager::GetInstance()->GetGameViewRect(x, y, width, height)) {
+			width = static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientWidth());
+			height = static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight());
+		}
+		if (width > 1.0f && height > 1.0f) {
+			const Matrix4x4& vp = cameraManager_->GetActiveCamera()->GetViewProjectionMatrix();
+			const auto& settings = carryableMirror_->GetHoldSettings();
+			const float radius = (std::min)(settings.verticalDistance, 1.4f);
+			float bestDistance = (std::numeric_limits<float>::max)();
+			float bestOffset = 0.0f;
+			float bestPitch = 0.0f;
+			bool found = false;
+			for (int i = 0; i <= 40; ++i) {
+				const float maximumOffset = carryableMirror_->GetMaximumVerticalAimOffset();
+				const float offset = maximumOffset * (-1.0f + 2.0f * static_cast<float>(i) / 40.0f);
+				const float yaw = player_->GetFacingYaw() + offset;
+				const Vector3 forward{ std::sin(yaw), 0.0f, std::cos(yaw) };
+				const Vector3 right{ forward.z, 0.0f, -forward.x };
+				for (int j = 0; j <= 20; ++j) {
+					const float pitch = carryableMirror_->GetMaximumVerticalAimPitch() * (-1.0f + 2.0f * static_cast<float>(j) / 20.0f);
+					const Vector3 point = Add(Add(player_->GetPosition(), Multiply(radius * std::cos(pitch), forward)),
+						Add(Multiply(settings.verticalSide, right), Vector3{ 0.0f, settings.verticalHeight + radius * std::sin(pitch), 0.0f }));
+					const float cx = point.x*vp.m[0][0] + point.y*vp.m[1][0] + point.z*vp.m[2][0] + vp.m[3][0];
+					const float cy = point.x*vp.m[0][1] + point.y*vp.m[1][1] + point.z*vp.m[2][1] + vp.m[3][1];
+					const float w = point.x*vp.m[0][3] + point.y*vp.m[1][3] + point.z*vp.m[2][3] + vp.m[3][3];
+					if (w <= 0.0001f) { continue; }
+					const float dx = x + (cx / w + 1.0f) * width * 0.5f - mouseScreen.x;
+					const float dy = y + (1.0f - cy / w) * height * 0.5f - mouseScreen.y;
+					const float distance = dx*dx + dy*dy;
+					if (std::isfinite(distance) && distance < bestDistance) { bestDistance = distance; bestOffset = offset; bestPitch = pitch; found = true; }
+				}
+			}
+			if (found) { carryableMirror_->SetVerticalAimOffset(bestOffset, bestPitch); mirrorAimMouseX = 0.0f; }
+		}
+	}
 	// Cameraが別の方向を向いていても、鏡はPlayerが向く正面へ追従させます。
 	carryableMirror_->Update(
 		Engine::DirectXCommon::GetInstance()->GetDeltaTime(),
@@ -65,7 +116,8 @@ void Stage::UpdateMirrorGameplay()
 		isMirrorAiming,
 		mirrorAimMouseX,
 		isHorizontalMirrorHeld,
-		mirrorAimMouseY);
+		mirrorAimMouseY,
+		Length(player_->GetMoveDirection()) > 0.01f);
 	// 置いた時に対象だけを記録し、他の鏡とはワープ先を混同しません。
 	if (wasCarried && !carryableMirror_->IsCarried()) {
 		lastDroppedMirror_ = carryableMirror_.get();
@@ -77,6 +129,160 @@ void Stage::UpdateMirrorGameplay()
 		carryableMirror_->IsCarried(), mirrorRotation.y, mirrorRotation.x);
 }
 
+// 遠近法とCamera前後の切り取りを考慮し、画面のMouseに対応する危険Light上の位置を返します。
+bool Stage::ProjectHazardForFocus(const LaserSegment& segment, const Matrix4x4& vp,
+	const Vector2& origin, const Vector2& size, const Vector2& mouse, float& distanceSquared, float& worldT)
+{
+	const auto project = [&](const Vector3& p, Vector2& screen, float& w) {
+		const float cx = p.x * vp.m[0][0] + p.y * vp.m[1][0] + p.z * vp.m[2][0] + vp.m[3][0];
+		const float cy = p.x * vp.m[0][1] + p.y * vp.m[1][1] + p.z * vp.m[2][1] + vp.m[3][1];
+		const float cz = p.x * vp.m[0][2] + p.y * vp.m[1][2] + p.z * vp.m[2][2] + vp.m[3][2];
+		w = p.x * vp.m[0][3] + p.y * vp.m[1][3] + p.z * vp.m[2][3] + vp.m[3][3];
+		if (!std::isfinite(w) || w <= 0.0001f || cz < -0.0001f || cz > w + 0.0001f) { return false; }
+		screen = { origin.x + (cx / w + 1.0f) * size.x * 0.5f, origin.y + (1.0f - cy / w) * size.y * 0.5f };
+		return std::isfinite(screen.x) && std::isfinite(screen.y);
+	};
+	// 線分の端が画面の奥やCameraの背後にあっても、見えている区間を選べるようにします。
+	const auto visibleInterval = [&](const LaserSegment& segment, float& first, float& last) {
+		const auto depth = [&](const Vector3& p, float& z, float& w) {
+			z = p.x * vp.m[0][2] + p.y * vp.m[1][2] + p.z * vp.m[2][2] + vp.m[3][2];
+			w = p.x * vp.m[0][3] + p.y * vp.m[1][3] + p.z * vp.m[2][3] + vp.m[3][3];
+		};
+		float z0, w0, z1, w1;
+		depth(segment.start, z0, w0);
+		depth(segment.end, z1, w1);
+		if (!std::isfinite(z0) || !std::isfinite(w0) || !std::isfinite(z1) || !std::isfinite(w1)) { return false; }
+		first = 0.0f;
+		last = 1.0f;
+		const auto clip = [&](float a, float b) {
+			if (a < 0.0f && b < 0.0f) { return false; }
+			if (a < 0.0f) { first = (std::max)(first, a / (a - b)); }
+			if (b < 0.0f) { last = (std::min)(last, a / (a - b)); }
+			return first <= last;
+		};
+		return clip(z0, z1) && clip(w0 - z0, w1 - z1) && clip(w0 - 0.0002f, w1 - 0.0002f);
+	};
+	float first = 0.0f, last = 1.0f;
+	if (!visibleInterval(segment, first, last)) { return false; }
+	const Vector3 visibleStart = Lerp(segment.start, segment.end, first);
+	const Vector3 visibleEnd = Lerp(segment.start, segment.end, last);
+	Vector2 a{}, b{}; float wa = 0.0f, wb = 0.0f;
+	if (!project(visibleStart, a, wa) || !project(visibleEnd, b, wb)) { return false; }
+	const float dx = b.x - a.x, dy = b.y - a.y;
+	const float length2 = dx * dx + dy * dy;
+	const float t = length2 > 0.0001f ? std::clamp(((mouse.x - a.x) * dx + (mouse.y - a.y) * dy) / length2, 0.0f, 1.0f) : 0.0f;
+	const float ex = mouse.x - (a.x + dx * t), ey = mouse.y - (a.y + dy * t);
+	distanceSquared = ex * ex + ey * ey;
+	const float denominator = wb * (1.0f - t) + wa * t;
+	const float visibleT = denominator > 0.0001f ? (wa * t) / denominator : 0.0f;
+	worldT = first + (last - first) * visibleT;
+	return true;
+}
+
+// 画面上でMouseに近く、Playerから離れすぎていない危険Lightを注目対象として選びます。
+bool Stage::SelectHazardForFocus(const Matrix4x4& vp, const Vector2& origin, const Vector2& size, const Vector2& mouse)
+{
+	const std::vector<LaserSegment>* groups[] = {
+		&hazardLights_.GetCeilingSweepSegments(), &hazardLights_.GetHorizontalMoveSegments(),
+		&hazardLights_.GetBottomPulseSegments(), &hazardLights_.GetOrbitSegments(), &hazardLights_.GetStaticSegments(),
+	};
+	float best = (std::numeric_limits<float>::max)();
+	bool found = false;
+	for (int type = 0; type < static_cast<int>(std::size(groups)); ++type) {
+		const auto& segments = *groups[type];
+		size_t source = 0, part = 0;
+		Vector3 sourcePosition{};
+		for (size_t i = 0; i < segments.size(); ++i) {
+			if (i > 0) {
+				const bool continuation = segments[i - 1].hitMirror && Length(Subtract(segments[i].start, segments[i - 1].end)) <= 0.02f;
+				if (continuation) { ++part; } else { ++source; part = 0; }
+			}
+			if (part == 0) { sourcePosition = segments[i].start; }
+			// クリック位置に近い光線を選び、注目先はその光源のままにします。
+			float distance2 = 0.0f, worldT = 0.0f;
+			if (!ProjectHazardForFocus(segments[i], vp, origin, size, mouse, distance2, worldT)) { continue; }
+			const Vector3 position = sourcePosition;
+			if (distance2 < best && Length(Subtract(position, player_->GetPosition())) <= 30.0f) {
+				best = distance2; focusedHazardType_ = type; focusedHazardSource_ = source;
+				focusedHazardPart_ = 0; focusedHazardT_ = 0.0f; found = true;
+			}
+		}
+	}
+	return found;
+}
+
+// 危険Lightの表示線分を画面へ投影し、カーソルに最も近い線分を注目対象にします。
+bool Stage::UpdateHazardFocus(Vector3& outPosition, bool verticalGuard)
+{
+	if (!player_ || !mainCamera_) { focusedHazardType_ = -1; return false; }
+	Engine::Input* input = Engine::Input::GetInstance();
+	const bool carried = carryableMirror_ && carryableMirror_->IsCarried();
+	const bool horizontal = carryableMirror_ && carryableMirror_->IsHorizontalHeld();
+	// 鏡を置く・横にすると注目を解除し、Cameraの現在角度は変更しません。
+	if ((wasFocusMirrorCarried_ && !carried) || horizontal) {
+		focusedHazardType_ = -1;
+	}
+	wasFocusMirrorCarried_ = carried;
+	wasVerticalGuard_ = verticalGuard;
+	const std::vector<LaserSegment>* groups[] = {
+		&hazardLights_.GetCeilingSweepSegments(), &hazardLights_.GetHorizontalMoveSegments(),
+		&hazardLights_.GetBottomPulseSegments(), &hazardLights_.GetOrbitSegments(), &hazardLights_.GetStaticSegments(),
+	};
+	const Vector2 mouse = input->GetMouseScreen();
+	float x = 0.0f, y = 0.0f, width = 0.0f, height = 0.0f;
+	if (!ImGuiManager::GetInstance()->GetGameViewRect(x, y, width, height)) {
+		width = static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientWidth());
+		height = static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight());
+	}
+	// 縦に持っている間だけ、構えていなくても注目を開始・解除できます。
+	const bool click = carried && !horizontal && ImGuiManager::GetInstance()->IsMouseOverGameView(mouse.x, mouse.y) &&
+		input->TriggerMouseButton(2) && width > 1.0f && height > 1.0f;
+	if (click && focusedHazardType_ >= 0) { focusedHazardType_ = -1; return false; }
+	const Engine::Camera* visibleCamera = cameraManager_ ? cameraManager_->GetActiveCamera() : nullptr;
+	const Matrix4x4& vp = (visibleCamera ? visibleCamera : mainCamera_.get())->GetViewProjectionMatrix();
+	// Clickした時だけ候補を選び、以後は同じ発射元を追跡します。
+	if (click && !SelectHazardForFocus(vp, { x, y }, { width, height }, mouse)) { return false; }
+	bool foundFocus = false;
+	const LaserSegment* originalSegment = nullptr;
+	for (int type = 0; type < static_cast<int>(std::size(groups)); ++type) {
+		const auto& segments = *groups[type];
+		size_t source = 0, part = 0;
+		for (size_t i = 0; i < segments.size(); ++i) {
+			if (i > 0) {
+				const bool continuation = segments[i - 1].hitMirror && Length(Subtract(segments[i].start, segments[i - 1].end)) <= 0.02f;
+				if (continuation) { ++part; } else { ++source; part = 0; }
+			}
+			const LaserSegment& segment = segments[i];
+			// 注目した反射線分が消えても、元のLightが残るなら同じ発射元へ戻せます。
+			if (!click && focusedHazardType_ == type && focusedHazardSource_ == source && part == 0) {
+				originalSegment = &segment;
+			}
+
+			if (focusedHazardType_ == type && focusedHazardSource_ == source && focusedHazardPart_ == part) {
+				outPosition = segment.start;
+				foundFocus = true;
+			}
+		}
+	}
+	if (!foundFocus && originalSegment) {
+		// 反射が変わっても元の光源を注目し続けます。
+		focusedHazardT_ = 0.0f;
+		focusedHazardPart_ = 0;
+		outPosition = originalSegment->start;
+		foundFocus = true;
+	}
+	// 点滅Lightの消灯中は最後の位置を保ち、再点灯後も同じLightを追います。
+	if (!foundFocus && focusedHazardType_ == 2 && hazardLights_.GetBottomPulseSegments().empty()) {
+		outPosition = focusedHazardLastPosition_;
+		foundFocus = true;
+	}
+	if (!foundFocus || Length(Subtract(outPosition, player_->GetPosition())) > 35.0f) {
+		focusedHazardType_ = -1;
+		return false;
+	}
+	focusedHazardLastPosition_ = outPosition;
+	return focusedHazardType_ >= 0;
+}
 // 近くの鏡またはその復帰地点を選び、JSON名と中間地点も同じ鏡へ対応させます。
 void Stage::SelectCarryableMirrorForInteraction()
 {
@@ -271,10 +477,53 @@ std::vector<LaserSegment> Stage::ReflectHazardLightSegments(
 		reflectedLight.SetDirection(direction);
 		reflectedLight.SetMaxDistance(distance);
 		reflectedLight.SetMaxReflectionCount(3);
+		// 手持ちの横鏡だけ、反射光の水平向きをPlayerから鏡へ向かう方向へ補助します。
+		if (player_ && carryableMirror_ && carryableMirror_->IsHorizontalHeld()) {
+			const Vector3 fromPlayer = Subtract(carryableMirror_->GetMirror().GetCenter(), player_->GetPosition());
+			reflectedLight.SetHorizontalMirrorAim(&carryableMirror_->GetMirror(), fromPlayer);
+		}
 		// 危険Lightも、反射先を求める前に床・壁・Doorで遮られます。
 		reflectedLight.Update(mirrors, collisionWorld_.GetLightBlockingObbs(), 0.06f);
-		const std::vector<LaserSegment>& segments = reflectedLight.GetSegments();
+		std::vector<LaserSegment> segments = reflectedLight.GetSegments();
+		// 実際に到達した携帯鏡だけを記録し、壁や固定鏡には接触光を出しません。
+		for (LaserSegment& segment : segments) {
+			// 反射後も同じ光源の減速・色・太さを引き継ぎます。
+			segment.sourceIndex = sourceSegment.sourceIndex;
+			segment.slowAmount = sourceSegment.slowAmount;
+			segment.widthScale = sourceSegment.widthScale;
+			if (!segment.touchedMirror || segment.mirrorIndex >= mirrors.size()) { continue; }
+			const Mirror* hitMirror = mirrors[segment.mirrorIndex];
+			if (carryableMirror_ && carryableMirror_->IsActive() && hitMirror == &carryableMirror_->GetMirror()) {
+				segment.impactMirrorSlot = 0;
+				segment.horizontalMirrorImpact = carryableMirror_->IsHorizontalHeld() || carryableMirror_->IsPlacedHorizontally();
+				continue;
+			}
+			for (size_t index = 0; index < additionalCarryableMirrors_.size(); ++index) {
+				const auto& mirror = additionalCarryableMirrors_[index];
+				if (mirror && mirror->IsActive() && hitMirror == &mirror->GetMirror()) {
+					segment.impactMirrorSlot = static_cast<int>(index) + 1;
+					segment.horizontalMirrorImpact = mirror->IsHorizontalHeld() || mirror->IsPlacedHorizontally();
+					break;
+				}
+			}
+		}
 		reflectedSegments.insert(reflectedSegments.end(), segments.begin(), segments.end());
 	}
 	return reflectedSegments;
+}
+
+// 光線の候補がPlayerに触れた時だけ、置いた携帯鏡が間にあるかを調べます。
+bool Stage::IsPlayerHitByHazard() const
+{
+	if (!player_ || !hazardLights_.IsPlayerHit()) { return false; }
+	std::vector<const Mirror*> placedMirrors;
+	const auto appendPlaced = [&](const CarryableMirror* mirror) {
+		if (mirror && mirror->IsActive() && !mirror->IsCarried() && mirror->GetCollider().IsEnabled() && !mirror->GetCollider().IsTrigger()) {
+			placedMirrors.push_back(&mirror->GetMirror());
+		}
+	};
+	appendPlaced(carryableMirror_.get());
+	for (const auto& mirror : additionalCarryableMirrors_) { appendPlaced(mirror.get()); }
+	if (placedMirrors.empty()) { return true; }
+	return hazardLights_.IsPlayerHitThroughPlacedMirrors(player_->GetSphere(), placedMirrors);
 }

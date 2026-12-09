@@ -39,6 +39,8 @@ public:
 		std::function<bool()> verifyPauseTransitions;
 		// 実際のStage床と壁を使った携帯鏡の救済操作です。
 		std::function<bool()> verifyMirrorRecovery;
+		// 反射線が消えた後も同じ危険Lightを注目する本編処理を確認します。
+		std::function<bool()> verifyHazardFocusFallback;
 	};
 
 	// 毎フレーム変わる本編の値だけを、自動確認へ渡します。
@@ -109,6 +111,7 @@ private:
 	bool gameplaySmokeStageProgress_ = false;
 	bool gameplaySmokePauseTransitions_ = false;
 	bool gameplaySmokeMirrorRecovery_ = false;
+	bool gameplaySmokeHazardFocusFallback_ = false;
 	// 横Lightの往復と下Lightの点灯・予告が所定の時刻に切り替わるか記録します。
 	bool gameplaySmokeHazardTiming_ = false;
 	// 各Lightが両SwitchとPlayerへ届き、予告だけではSwitchを動かさないか記録します。
@@ -157,6 +160,7 @@ private:
 	bool gameplaySmokeCarryMirrorBackfaceIgnored_ = false;
 	// Playerが横を向いた時、携帯Mirrorの位置と反射面も同じ向きへ追従するかを記録します。
 	bool gameplaySmokeCarryMirrorFollowsPlayerFacing_ = false;
+	bool gameplaySmokeVerticalGuardMirror_ = false;
 	// Stage1からPlayerの向きを渡した後も、携帯Mirrorが横向きへ追従するかを記録します。
 	bool gameplaySmokeStageMirrorFollowsPlayerFacing_ = false;
 	// Stage1経由の追従確認で、鏡を一時的に持ち上げたかを記録します。
@@ -199,6 +203,8 @@ private:
 	bool gameplaySmokeCameraRespawn_ = false;
 	// 壁側へCameraを回せないことを記録します。
 	bool gameplaySmokeCameraWallBlock_ = false;
+	// 縦構え中は後方の壁を避け、解除後にCamera距離が戻ることを記録します。
+	bool gameplaySmokeGuardCamera_ = false;
 	// 壁越しシルエットを使う設定では、壁があってもCamera距離を維持することを記録します。
 	bool gameplaySmokeCameraKeepsDistanceBehindWall_ = false;
 	// Cameraの回転が一瞬で移動せず補間されるかを記録します。

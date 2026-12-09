@@ -6,6 +6,7 @@
 #include <vector>
 #include <string>
 #include <array>
+#include <cstddef>
 #include <memory>
 
 namespace Engine { class Object3dCommon; }
@@ -68,12 +69,15 @@ public:
 	// HLSLのSpotLight配列と同じ並びでConstant Bufferへ渡すデータです。
 	struct SpotLightSet
 	{
-		std::array<SpotLight, kMaximumSpotLightCount> lights{};
 		uint32_t count = 0;
 		uint32_t padding[3]{};
+		std::array<SpotLight, kMaximumSpotLightCount> lights{};
 	};
 	// HLSLのSpotLight配列は一要素64byteなので、CPU側の並びも同じ大きさを保証します。
 	static_assert(sizeof(SpotLight) == 64);
+	// HLSLの先頭16byteに件数、続けて配列を置く配置が崩れたらビルド時に知らせます。
+	static_assert(offsetof(SpotLightSet, count) == 0);
+	static_assert(offsetof(SpotLightSet, lights) == 16);
 
 	struct CameraForGPU
 	{

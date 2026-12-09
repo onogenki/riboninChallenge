@@ -59,7 +59,7 @@ public:
 			const float speed = MoveSpeed(player, player.moveDirection_);
 			player.position_.x += player.moveDirection_.x * speed * deltaTime;
 			player.position_.z += player.moveDirection_.z * speed * deltaTime;
-			if (CanTurn()) {
+			if (CanTurn() && !player.suppressFacingTurn_) {
 				player.facingYaw_ = std::atan2(player.moveDirection_.x, player.moveDirection_.z);
 				player.object_.SetRotate({ player.object_.GetRotate().x, player.facingYaw_, 0.0f });
 			}
@@ -292,6 +292,9 @@ void Player::ResetForRespawn(const Vector3& position)
 {
 	SetPosition(position);
 	facingYaw_ = 0.0f;
+	diagonalFacingPending_ = false;
+	suppressFacingTurn_ = false;
+	singleAxisAfterDiagonalTime_ = 0.0f;
 	// 死亡前に左を向いていても、開始時と同じ右モデルへ戻します。
 	if (isLeftModel_) {
 		if (object_.SetLoadedModel(rightModelName_)) {
@@ -344,6 +347,22 @@ void Player::UpdateWithControl(
 	UpdateFacingModel(controlInput);
 	const float forwardInput = std::clamp(controlInput.forward, -1.0f, 1.0f);
 	const float rightInput = std::clamp(controlInput.right, -1.0f, 1.0f);
+
+	// 斜め移動を止める際のキーを離す時間差だけを吸収し、実際の移動入力は変更しません。
+	const bool hasForward = std::abs(forwardInput) > 0.01f;
+	const bool hasRight = std::abs(rightInput) > 0.01f;
+	suppressFacingTurn_ = false;
+	if (isMirrorGuardMode_ || (!hasForward && !hasRight)) {
+		diagonalFacingPending_ = false;
+		singleAxisAfterDiagonalTime_ = 0.0f;
+	} else if (hasForward && hasRight) {
+		diagonalFacingPending_ = true;
+		singleAxisAfterDiagonalTime_ = 0.0f;
+	} else if (diagonalFacingPending_) {
+		singleAxisAfterDiagonalTime_ += (std::max)(deltaTime, 0.0f);
+		suppressFacingTurn_ = singleAxisAfterDiagonalTime_ < 0.10f;
+		if (!suppressFacingTurn_) { diagonalFacingPending_ = false; }
+	}
 
 	// Cameraが上下を向いていても、移動には床と平行なX-Z方向だけを使う
 	Vector3 forwardOnGround{ cameraForward.x, 0.0f, cameraForward.z };
@@ -408,6 +427,10 @@ void Player::UpdateVisualFloat(float deltaTime, bool canFloat)
 {
 	const float frameTime = std::clamp(deltaTime, 0.0f, 0.1f);
 	if (frameTime <= 0.0f) {
+		return;
+	}
+	// 構え中の接地時は浮遊位置を保ち、照準中の上下の揺れを止めます。
+	if (isMirrorGuardMode_ && canFloat) {
 		return;
 	}
 	const bool isMoving = Length(moveDirection_) > 0.01f;

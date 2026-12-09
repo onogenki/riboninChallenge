@@ -47,6 +47,8 @@ namespace
 		LevelLoader::LightingData& lightingData,
 		bool usesEngineCoordinates)
 	{
+		// 指定のない旧Stageでは元モデルの大きさを使います。
+		lightingData.moveLightScale = lighting.value("move_light_scale", 1.0f);
 		if (lighting.contains("directional")) {
 			const nlohmann::json& directional = lighting["directional"];
 			lightingData.directionalColor = LoadVector3(directional["color"], usesEngineCoordinates);
@@ -97,6 +99,7 @@ namespace
 	nlohmann::json SaveLighting(const LevelLoader::LightingData& lightingData, bool usesEngineCoordinates)
 	{
 		nlohmann::json lighting;
+		lighting["move_light_scale"] = lightingData.moveLightScale;
 		lighting["directional"] = {
 			{ "color", SaveLightingVector3(lightingData.directionalColor, usesEngineCoordinates) },
 			{ "direction", SaveLightingVector3(lightingData.directionalDirection, usesEngineCoordinates) },

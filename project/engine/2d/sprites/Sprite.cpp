@@ -101,6 +101,7 @@ bool Sprite::Initialize(SpriteCommon* spriteCommon, const std::string& textureFi
 	//Texture本来の色を使えるよう、乗算色を白にしておく
 	materialData_->color = Vector4(1.0f, 1.0f, 1.0f, 1.0f);
 	materialData_->enableLighting = false;
+	materialData_->luminanceAlpha = 0.0f;
 	materialData_->uvTransform = MakeIdentity4x4();
 
 	//TransformationMatrix用のリソースを作る。Matrix4x4 1つ分のサイズを用意する

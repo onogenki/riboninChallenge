@@ -112,7 +112,7 @@ void ParticleManager::EmitCylinderEffect(const std::string& name, uint32_t count
 }
 
 // 柱の光粒子を、共通のカメラ方向に沿って発生させます。
-void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier)
+void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier, float opacity, bool fadeIn)
 {
     ParticleGroup* foundGroup = FindEmittableGroup(name);
     if (!foundGroup) { return; }
@@ -131,8 +131,8 @@ void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count,
 
     for (uint32_t index = 0; index < count; ++index) {
         Particle newParticle{};
-        const float offsetRight = rightOffsetDistribution(randomEngine_);
-        const float offsetUp = upOffsetDistribution(randomEngine_);
+        const float offsetRight = rightOffsetDistribution(randomEngine_) * (fadeIn ? 0.2f : 1.0f);
+        const float offsetUp = upOffsetDistribution(randomEngine_) * (fadeIn ? 0.2f : 1.0f);
         const float sideSpeed = sideSpeedDistribution(randomEngine_);
         const float upSpeed = upSpeedDistribution(randomEngine_);
         const float startScale = scaleDistribution(randomEngine_) * scaleMultiplier;
@@ -152,11 +152,12 @@ void ParticleManager::EmitPillarSparkle(const std::string& name, uint32_t count,
         newParticle.useColorAndScaleOverLife = true;
         newParticle.startScale = { startScale, startScale, startScale };
         newParticle.endScale = { startScale * 0.2f, startScale * 0.2f, startScale * 0.2f };
-        newParticle.startColor = { 1.0f, 1.0f, 0.92f, 1.0f };
+        newParticle.startColor = { 1.0f, 1.0f, 0.92f, std::clamp(opacity, 0.0f, 1.0f) };
+        newParticle.fadeIn = fadeIn;
         newParticle.endColor = { 1.0f, 0.62f, 0.08f, 0.0f };
         newParticle.transform.scale = newParticle.startScale;
         newParticle.color = newParticle.startColor;
-        newParticle.lifeTime = lifeTimeDistribution(randomEngine_);
+        newParticle.lifeTime = fadeIn ? 1.6f : lifeTimeDistribution(randomEngine_);
         newParticle.currentTime = 0.0f;
         newParticle.receivesWind = false;
         group.particles.push_back(newParticle);

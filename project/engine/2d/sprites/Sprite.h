@@ -31,7 +31,8 @@ public:
 	{
 		Vector4 color;
 		int32_t enableLighting;
-		float padding[3];
+		float luminanceAlpha;
+		float padding[2];
 		Matrix4x4 uvTransform;
 		float shininess;
 	};
@@ -75,6 +76,8 @@ public:
 	void SetRotation(float rotation) { rotation_ = rotation; }//回転
 	// @param color 画像へ乗算するRGBA色です。Initialize成功後に指定します。
 	void SetColor(const Vector4& color) { materialData_->color = color; }//色
+	// 黒背景の発光画像だけ、明るさを透明度として使います。
+	void SetLuminanceAlpha(bool enabled) { materialData_->luminanceAlpha = enabled ? 1.0f : 0.0f; }
 	// @param size 表示する幅と高さです。
 	void SetSize(const Vector2& size) { size_ = size; }//サイズ
 	// @brief 読込成功時に画像・切り出し位置・表示サイズを更新します。

@@ -17,6 +17,17 @@ struct LaserSegment
 	Vector3 end{};
 	bool hitMirror = false;
 	size_t mirrorIndex = 0;
+	// 反射しない裏面も含め、鏡に到達したかを描画へ伝えます。
+	bool touchedMirror = false;
+	// 接触した携帯鏡の番号です。0は主鏡、1以降は追加鏡、-1は対象外です。
+	int impactMirrorSlot = -1;
+	// 同じ光源の反射線と複数の発射線を、減速と色の状態へ対応させます。
+	size_t sourceIndex = 0;
+	float slowAmount = 0.0f;
+	float widthScale = 1.0f;
+	bool horizontalMirrorImpact = false;
+	// 色と風だけを減速開始時に滑らかに表示します。
+	float slowVisualAmount = 0.0f;
 };
 
 // 複数の鏡へ順番に当て、反射後の経路を計算するクラスです。
@@ -27,6 +38,8 @@ public:
 	void SetDirection(const Vector3& direction) { direction_ = MyMath::Normalize(direction); }
 	void SetMaxDistance(float distance) { maxDistance_ = distance; }
 	void SetMaxReflectionCount(size_t count) { maxReflectionCount_ = count; }
+	// 指定した横持ち鏡だけ、反射光の水平向きをPlayerから離れる方向へ補助します。
+	void SetHorizontalMirrorAim(const Mirror* mirror, const Vector3& direction);
 
 	// fixedMirrorとcarryableMirrorを同じ一覧で受け取り、最も近い鏡から反射します。
 	void Update(const std::vector<const Mirror*>& mirrors);
@@ -53,5 +66,7 @@ private:
 	Vector3 direction_{ 0.0f, 0.0f, 1.0f };
 	float maxDistance_ = 50.0f;
 	size_t maxReflectionCount_ = 8;
+	const Mirror* horizontalAimMirror_ = nullptr;
+	Vector3 horizontalAimDirection_{};
 	std::vector<LaserSegment> segments_;
 };

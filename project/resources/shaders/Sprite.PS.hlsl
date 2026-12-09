@@ -5,6 +5,8 @@ struct Material
 {
     float32_t4 color;
     int32_t enableLighting;
+    float32_t luminanceAlpha;
+    float32_t2 padding;
     float32_t4x4 uvTransform;
 };
 
@@ -30,6 +32,11 @@ PixelShaderOutput main(VertexShaderOutput input)
     //マテリアルカラー × テクスチャカラー を出力（ライティングなし）
 	// マテリアル色を乗算することで、テクスチャを差し替えずに色を調整できる。
 	output.color = gMaterial.color * textureColor;
+    // 黒背景の光画像は明るさを透明度に変え、指定されたSpriteだけ背景を透かす。
+    if (gMaterial.luminanceAlpha > 0.5f)
+    {
+        output.color = float32_t4(gMaterial.color.rgb, textureColor.r * textureColor.a * gMaterial.color.a);
+    }
 
     // アルファが0なら描画しない
     if (output.color.a == 0.0f)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MyMath.h"
+#include "Laser.h"
 #include <memory>
 #include <vector>
 
@@ -34,6 +35,9 @@ public:
 		const CarryableMirror* carryableMirror,
 		const std::vector<std::unique_ptr<FixedMirror>>& fixedMirrors,
 		const std::vector<MyMath::OBB>& groundObbs);
+	// 横向きの光線の下へ、始点から先端に向けて細くなる床影を描きます。
+	void DrawHorizontalLightShadows(Engine::Camera& camera,
+		const std::vector<LaserSegment>& segments, const std::vector<MyMath::OBB>& groundObbs);
 
 private:
 	// Colliderの向きも含めて、鏡の最下点を求めます。

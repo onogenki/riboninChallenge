@@ -122,6 +122,14 @@ private:
 
 	// 持てる鏡の拾う・置く処理を更新します。Laser・Switch・Doorの規則はStageLightPuzzleが更新します。
 	void UpdateMirrorGameplay();
+	// 危険Lightの発射元を選び、注目対象の位置を返します。
+	bool UpdateHazardFocus(Vector3& outPosition, bool verticalGuard);
+	// 画面のMouseに最も近い危険Lightの発射元を注目候補として記録します。
+	bool SelectHazardForFocus(const Matrix4x4& viewProjection, const Vector2& origin,
+		const Vector2& size, const Vector2& mouse);
+	// 見えるLightの線分を画面へ投影し、Mouseからの距離と元の線分上の位置を求めます。
+	static bool ProjectHazardForFocus(const LaserSegment& segment, const Matrix4x4& viewProjection,
+		const Vector2& origin, const Vector2& size, const Vector2& mouse, float& distanceSquared, float& worldT);
 	// 置かれた携帯鏡の位置へ、下から上へ動く目印の粒子を発生させます。
 	void UpdateCarryMirrorParticles(float deltaTime);
 	// 近くで操作した鏡を選び、その鏡固有の復帰位置も一緒に保ちます。
@@ -141,6 +149,8 @@ private:
 	FixedMirror* GetPuzzleMirror() const;
 	// 一本の危険LightをLaserとして追跡し、反射後の全線分を返します。
 	std::vector<LaserSegment> ReflectHazardLightSegments(const std::vector<LaserSegment>& sourceSegments) const;
+	// 置いた鏡の裏へ、太さ判定だけで光が届いたことにしないようにします。
+	bool IsPlayerHitByHazard() const;
 	// 鏡の更新後に、Laser・Switch・DoorのPuzzle状態を更新します。
 	void UpdateLightPuzzle(float deltaTime);
 	// ---------- Camera制御 ----------
@@ -223,6 +233,8 @@ private:
 	bool blinkDuringPlayerInvulnerability_ = false;
 	// 目印の粒子を少量ずつ鏡の幅全体に巡回させます。
 	float mirrorParticleTimer_ = 0.0f;
+	// 横持ち鏡の接触点に出す小さな粒子の間隔です。
+	float mirrorImpactParticleTimer_ = 0.0f;
 	unsigned int mirrorParticleStep_ = 0;
 	// ---------- Laserの状態 ----------
 
@@ -282,6 +294,22 @@ private:
 
 	// Player などの対象を追従する、三人称カメラ専用の操作役です。
 	std::unique_ptr<Engine::CameraController> cameraController_;
+	// 注目対象は光の種類・元線分の順番・反射区間で識別し、毎Frameの位置を引き直します。
+	int focusedHazardType_ = -1;
+	size_t focusedHazardSource_ = 0;
+	size_t focusedHazardPart_ = 0;
+	float focusedHazardT_ = 0.0f;
+	// 反射経路が変わった時、同じLightの近い位置へ注目を戻すための前Frame位置です。
+	Vector3 focusedHazardLastPosition_{};
+	// 注目開始時の向きを保持し、移動方向によるCameraの振り返しを防ぎます。
+	float focusCameraAnchorYaw_ = 0.0f;
+	// 背後をまたぐ前後の向きを比べ、必要な時だけ視点を切り替えます。
+	float previousFocusRelativeYaw_ = 0.0f;
+	bool hasPreviousFocusRelativeYaw_ = false;
+	bool wasFocusMirrorCarried_ = false;
+	bool wasVerticalGuard_ = false;
+	// 横から縦へ戻したクリックを離すまでは構えを開始しません。
+	bool waitForVerticalGuardRelease_ = false;
 	// 本編開始時だけPlayerとCameraを動かす、開始演出の操作役です。
 	std::unique_ptr<StageStart> stageStart_;
 	// 必須モデル・マップ・PlayerがそろうまではUpdateとDrawを行いません。

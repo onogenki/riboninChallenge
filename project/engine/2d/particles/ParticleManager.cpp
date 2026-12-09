@@ -699,7 +699,8 @@ float ParticleManager::UpdateParticleAppearance(Particle& particle, float signed
                 particle.startColor.z + (particle.endColor.z - particle.startColor.z) * progress,
                 particle.startColor.w + (particle.endColor.w - particle.startColor.w) * progress
             };
-            alpha = particle.color.w;
+            // 指定された粒子だけ、現れる時にも徐々に透明度を上げます。
+            alpha = particle.color.w * (particle.fadeIn ? std::clamp(progress * 4.0f, 0.0f, 1.0f) : 1.0f);
         } else {
             alpha = particle.color.w * (1.0f - progress);
         }

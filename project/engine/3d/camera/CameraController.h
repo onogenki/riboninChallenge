@@ -52,10 +52,16 @@ public:
 		const std::vector<MyMath::OBB>& cameraCollisionObbs);
 	// Playerが向いている方向の後ろへ、カメラをゆっくり戻す
 	void ResetBehindTarget(float targetFacingYaw);
+	// 構えの後方が壁なら、既存の壁判定で横から見られる角度を選びます。
+	void SetGuardBehindYaw(float targetFacingYaw, const std::vector<MyMath::OBB>& cameraCollisionObbs);
+	// 注目方向が背後をまたぐ時、安全な反対側へCameraを切り替えます。
+	bool TryCutFocusOrbit(float yaw, const std::vector<MyMath::OBB>& cameraCollisionObbs);
 	// 開始演出などで動かしたCamera位置を、通常追従Cameraの現在値として引き継ぎます。
 	void SynchronizeToCamera(const Vector3& targetPosition);
 	// 周回・距離・Camera Areaの履歴を消し、現在の対象を初めて追う時の視点へ戻します。
 	void ResetToInitialState(const Vector3& targetPosition);
+	// 現在位置を保ち、通常視点の目標値へ滑らかに戻します。
+	void ReturnToInitialView();
 	// Areaへ入った時だけ、Cameraの距離・縦角度・視野角を変更する
 	void SetAreaSettings(const CameraAreaSettings& settings);
 	void ClearAreaSettings();
@@ -74,6 +80,14 @@ public:
 	// 持ち物を構えている間など、通常Cameraが設定距離より近付かないようにします。
 	// 壁回避による一時的な接近は安全のため許可します。
 	void SetDistanceLock(bool locked);
+	// 縦構え中は前方を見渡す距離を使い、壁との距離は既存の回避処理に任せます。
+	void SetGuardViewEnabled(bool enabled) { isGuardViewEnabled_ = enabled; }
+	// 注目中は対象とPlayerを見渡せる高さへ滑らかに移します。
+	void SetFocusViewEnabled(bool enabled) { if (enabled) keepFocusViewYaw_ = false; isFocusViewEnabled_ = enabled; }
+	// 注目光源の水平位置を受け取り、壁際でもPlayerと光源を見渡せるようにします。
+	void SetFocusViewTarget(const Vector3& position) { focusViewTarget_ = position; }
+	// 鏡を置く・横にする時は、補正中の視線を残して追尾だけを止めます。
+	void KeepFocusViewYaw(bool keep) { keepFocusViewYaw_ = keep; }
 
 	float GetDistance() const { return distance_; }
 	float GetOrbitYaw() const { return orbitYaw_; }
@@ -132,10 +146,16 @@ private:
 
 	// 実際に移動させる共通 Camera。本クラスは所有しない
 	Engine::Camera* camera_ = nullptr;
+	bool isGuardViewEnabled_ = false;
+	bool isFocusViewEnabled_ = false;
 	// Camera が見続ける中心点
 	Vector3 focus_{};
 	// Focusより少し遅れてCameraが見る、視線専用の注視点
 	Vector3 lookAt_{};
+	// 壁際の注目中だけ使う水平視線です。Camera位置やPlayerの向きは変えません。
+	Vector3 focusViewTarget_{};
+	float focusViewYawOffset_ = 0.0f;
+	bool keepFocusViewYaw_ = false;
 	// カメラ自身の現在位置
 	Vector3 cameraPosition_{};
 	// Player の中心より少し上を見続けるためのずれ

@@ -1,7 +1,8 @@
-#pragma once
+﻿#pragma once
 
 #include <memory>
 #include <vector>
+#include "Vector3.h"
 
 namespace Engine { class Camera; }
 class CarryableMirror;
@@ -9,6 +10,7 @@ class FixedMirror;
 namespace Engine { class Object3d; }
 class Player;
 class StageLighting;
+class StageHazardLights;
 class StageMapRuntime;
 class StagePauseOverlay;
 namespace Engine { class SkyBox; }
@@ -35,6 +37,9 @@ public:
 		const std::vector<std::unique_ptr<CarryableMirror>>* additionalCarryableMirrors = nullptr;
 		CarryableMirror* promptMirror = nullptr;
 		bool updateMirrorParticles = false;
+		StageHazardLights* hazardLights = nullptr;
+		float moveLightScale = 1.0f;
+		const Vector3* focusPosition = nullptr;
 	};
 
 	// 3D ObjectとSkyBoxの行列を更新した後、拾える鏡のE案内をCamera位置へ合わせます。

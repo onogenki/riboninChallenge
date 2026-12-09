@@ -59,7 +59,7 @@ public:
 	// 既存グループへ円柱状の粒子を追加します。名前は検索専用です。
     void EmitCylinderEffect(const std::string& name, uint32_t count, const Vector3& translate, float scaleMultiplier = 1.0f);
 	// 既存グループへ柱の火花を追加します。名前は検索専用です。
-    void EmitPillarSparkle(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier = 1.0f);
+    void EmitPillarSparkle(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier = 1.0f, float opacity = 1.0f, bool fadeIn = false);
 	// 既存グループへ光の中心粒子を追加します。名前は検索専用です。
     void EmitLightCore(const std::string& name, uint32_t count, const Vector3& position, float scaleMultiplier = 1.0f);
 	// 既存グループへ光の雨粒子を追加します。名前は検索専用です。
@@ -134,6 +134,7 @@ private:
 		float spiralRadialVelocity = 0.0f;
 
 		bool useColorAndScaleOverLife = false;
+		bool fadeIn = false;
 		Vector3 startScale{};
 		Vector3 endScale{};
 		Vector4 startColor{};

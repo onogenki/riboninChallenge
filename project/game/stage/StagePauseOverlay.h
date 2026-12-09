@@ -35,6 +35,10 @@ public:
 		bool enabled,
 		float clientWidth,
 		float clientHeight);
+	// 注目している光の位置を画面へ投影し、目印を更新します。
+	void UpdateFocusMarker(const Engine::Camera* camera, const Vector3& position, bool enabled, float width, float height);
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetFocusSprites() const { return focusSprites_; }
+	bool IsFocusMarkerVisible() const { return isFocusMarkerVisible_; }
 	// Scene終了時に、HPと案内のSpriteを解放します。
 	void Finalize();
 	// 待機時に薄くなるTab案内を描画側へ貸します。
@@ -59,6 +63,8 @@ private:
 	std::vector<std::unique_ptr<Engine::Sprite>> hpSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> pauseSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> pickupSprites_;
+	std::vector<std::unique_ptr<Engine::Sprite>> focusSprites_;
+	bool isFocusMarkerVisible_ = false;
 	std::vector<std::unique_ptr<Engine::Sprite>> noWarpSprites_;
 	bool isPickupPromptVisible_ = false;
 	bool isNoWarpPromptVisible_ = false;

@@ -35,6 +35,9 @@ void CameraController::Initialize(Engine::Camera* camera, const Vector3& targetP
 		targetPosition.z + focusOffset_.z,
 	};
 	lookAt_ = focus_;
+	// 初期化・演出からの同期では、以前の注目視線を引き継ぎません。
+	focusViewYawOffset_ = 0.0f;
+	keepFocusViewYaw_ = false;
 	currentFovY_ = baseFovY_;
 	targetDistance_ = distance_;
 	manualDistance_ = distance_;
@@ -84,6 +87,9 @@ void CameraController::Initialize(
 		targetPosition.z + focusOffset_.z,
 	};
 	lookAt_ = focus_;
+	// 初期化・演出からの同期では、以前の注目視線を引き継ぎません。
+	focusViewYawOffset_ = 0.0f;
+	keepFocusViewYaw_ = false;
 	cameraPosition_ = CalculateTargetCameraPosition();
 	ApplyCameraTransform();
 }
@@ -164,7 +170,10 @@ void CameraController::UpdateOrbit(
 	const float orbitT = 1.0f - std::exp(-orbitFollowSpeed_ * deltaTime);
 	// 鏡を離した次のFrameにCameraAreaが近い距離を再設定しても、
 	// 鏡を持った時に確保した見やすい距離より近付かないようにします。
-	const float effectiveTargetDistance = (std::max)(targetDistance_, lockedMinimumDistance_);
+	// 構え・注目中は前方を見渡せるよう少し離し、解除後の基準は書き換えません。
+	const float normalTargetDistance = (std::max)(targetDistance_, lockedMinimumDistance_);
+	const float viewDistanceScale = isGuardViewEnabled_ ? 1.12f : (isFocusViewEnabled_ ? 1.20f : 1.0f);
+	const float effectiveTargetDistance = normalTargetDistance * viewDistanceScale;
 	distance_ += (effectiveTargetDistance - distance_) * orbitT;
 
 	// Cameraを操作していない状態で走り続けると、少しずつPlayerの後ろへ戻る
@@ -184,8 +193,15 @@ void CameraController::UpdateOrbit(
 	}
 
 	// 角度も補間してからCamera位置へ反映し、周回を急な瞬間移動にしない
-	orbitYaw_ = LerpAngle(orbitYaw_, targetOrbitYaw_, orbitT);
-	orbitPitch_ += (targetOrbitPitch_ - orbitPitch_) * orbitT;
+	// 注目中は目標が急変しても1秒あたりの回転量を制限し、視点の振り回しを抑えます。
+	orbitYaw_ = isFocusViewEnabled_
+		? MoveTowardsAngle(orbitYaw_, targetOrbitYaw_, 1.50f * (std::max)(deltaTime, 0.0f))
+		: LerpAngle(orbitYaw_, targetOrbitYaw_, orbitT);
+	// 構え中は前方のLightとPlayerの距離が見えるよう、後方の上から見下ろします。
+	// 構えを解くと元の角度に戻り、通常のCamera設定は変更しません。
+	const float minimumViewPitch = isGuardViewEnabled_ ? 0.36f : (isFocusViewEnabled_ ? 0.32f : targetOrbitPitch_);
+	const float effectiveTargetPitch = (std::max)(targetOrbitPitch_, minimumViewPitch);
+	orbitPitch_ += (effectiveTargetPitch - orbitPitch_) * orbitT;
 }
 
 // 壁際では手動角度を残して上方へ逃がし、天井と外壁を避けた位置・視野角を反映します。
@@ -196,7 +212,8 @@ void CameraController::UpdateCameraTransform(
 {
 
 	// 手動角度を変更せず、横壁の自動回転と上方回避だけを一時的に足します。
-	const float desiredYawOffset = isWallAvoidanceEnabled_ && isAutomaticWallViewEnabled_
+	// 注目中の横方向はStageが壁を考慮して決めるため、二重に自動回転しません。
+	const float desiredYawOffset = isWallAvoidanceEnabled_ && isAutomaticWallViewEnabled_ && !isFocusViewEnabled_
 		? CalculateWallAvoidanceYaw(cameraCollisionObbs) - orbitYaw_
 		: 0.0f;
 	const float yawT = 1.0f - std::exp(-kWallAvoidanceTurnSpeed * deltaTime);
@@ -235,10 +252,33 @@ void CameraController::UpdateCameraTransform(
 
 	// 走っている間だけ少し広く映し、止まると通常の視野角へ戻す
 	const float baseFovY = hasAreaSettings_ ? areaBaseFovY_ : baseFovY_;
-	const float targetFovY = isTargetMoving ? baseFovY + (movingFovY_ - baseFovY_) : baseFovY;
+	// 注目中は高さを追わずに光源とPlayerを見渡せるよう、視野だけ少し広げます。
+	const float normalFovY = isTargetMoving ? baseFovY + (movingFovY_ - baseFovY_) : baseFovY;
+	// 注目先が壁際で横へ離れた時だけさらに視野を広げ、Playerと光源の両方を画面に収めます。
+	const float focusViewSpread = std::clamp((std::abs(focusViewYawOffset_) - 0.10f) / 0.35f, 0.0f, 1.0f);
+	const float targetFovY = normalFovY + (isFocusViewEnabled_ ? 0.12f + 0.14f * focusViewSpread : 0.0f);
 	const float fovT = 1.0f - std::exp(-fovFollowSpeed_ * deltaTime);
 	currentFovY_ += (targetFovY - currentFovY_) * fovT;
 	camera_->SetFovY(currentFovY_);
+	// 壁回避で光源が横へ外れた時だけ、Playerと光源の間へ水平視線を寄せます。
+	// 高さはPlayerへの視線を使い、鏡やCameraの位置はこの補正では動かしません。
+	float desiredFocusYawOffset = 0.0f;
+	if (isFocusViewEnabled_) {
+		const float playerYaw = std::atan2(lookAt_.x - cameraPosition_.x, lookAt_.z - cameraPosition_.z);
+		const float sourceX = focusViewTarget_.x - cameraPosition_.x;
+		const float sourceZ = focusViewTarget_.z - cameraPosition_.z;
+		if (sourceX * sourceX + sourceZ * sourceZ > 0.0001f) {
+			const float sourceYaw = std::atan2(sourceX, sourceZ);
+			const float difference = std::remainder(sourceYaw - playerYaw, 2.0f * std::numbers::pi_v<float>);
+			const float excess = (std::max)(0.0f, std::abs(difference) - 0.25f);
+			desiredFocusYawOffset = std::copysign((std::min)(0.45f, excess * 0.7f), difference);
+		}
+	}
+	if (!keepFocusViewYaw_) {
+		// 視線の旋回速度を制限し、光源の移動や注目解除で急に振り向かないようにします。
+		focusViewYawOffset_ = MoveTowardsAngle(focusViewYawOffset_, desiredFocusYawOffset,
+			1.5f * (std::max)(deltaTime, 0.0f));
+	}
 	ApplyCameraTransform();
 }
 
@@ -356,6 +396,53 @@ void CameraController::ResetBehindTarget(float targetFacingYaw)
 	autoRecenterTimer_ = 0.0f;
 }
 
+// 後方の壁で近づき過ぎる時は、より壁から離れる左右の角度へ滑らかに回します。
+void CameraController::SetGuardBehindYaw(float targetFacingYaw, const std::vector<MyMath::OBB>& cameraCollisionObbs)
+{
+	const float viewScale = isGuardViewEnabled_ ? 1.12f : (isFocusViewEnabled_ ? 1.20f : 1.0f);
+	const float desiredDistance = (std::max)(3.5f, (std::max)(targetDistance_, lockedMinimumDistance_) * viewScale);
+	const float rearRatio = CalculateAvailablePathRatio(targetFacingYaw, orbitPitch_, desiredDistance, cameraCollisionObbs);
+	float selectedYaw = targetFacingYaw;
+	if (rearRatio < 0.80f) {
+		const float turnSide = std::remainder(orbitYaw_ - targetFacingYaw, 2.0f * std::numbers::pi_v<float>) >= 0.0f ? 1.0f : -1.0f;
+		const float offsets[] = { 0.35f, 0.70f, 1.05f, 1.40f, 1.57f };
+		float bestRatio = rearRatio;
+		bool foundSafe = false;
+		for (float offset : offsets) {
+			for (float sign : { turnSide, -turnSide }) {
+				const float yaw = targetFacingYaw + sign * offset;
+				const float ratio = CalculateAvailablePathRatio(yaw, orbitPitch_, desiredDistance, cameraCollisionObbs);
+				if (ratio > bestRatio) { bestRatio = ratio; selectedYaw = yaw; }
+				if (ratio >= 0.80f) { selectedYaw = yaw; foundSafe = true; break; }
+			}
+			if (foundSafe) { break; }
+		}
+	}
+	SetOrbitYaw(selectedYaw);
+}
+// 注目が背後をまたぐ際、鏡の正面を横切らず壁に入らない反対側へ切り替えます。
+bool CameraController::TryCutFocusOrbit(float yaw, const std::vector<MyMath::OBB>& cameraCollisionObbs)
+{
+	const float pitch = std::clamp(orbitPitch_ + wallPitchOffset_, minimumOrbitPitch_, kWallAvoidanceMaximumPitch);
+	if (CalculateAvailablePathRatio(yaw, pitch, distance_, cameraCollisionObbs) < 0.80f) {
+		return false;
+	}
+	SetOrbitYaw(yaw);
+	orbitYaw_ = yaw;
+	wallYawOffset_ = 0.0f;
+	cameraPosition_ = CalculateCollisionSafeCameraPosition(cameraCollisionObbs, yaw, pitch);
+	// 瞬間切替後の位置に視線も合わせ、古い向きのまま注目先を画面外へ逃がさないようにします。
+	const float sourceX = focusViewTarget_.x - cameraPosition_.x;
+	const float sourceZ = focusViewTarget_.z - cameraPosition_.z;
+	if (sourceX * sourceX + sourceZ * sourceZ > 0.0001f) {
+		const float playerYaw = std::atan2(lookAt_.x - cameraPosition_.x, lookAt_.z - cameraPosition_.z);
+		const float sourceYaw = std::atan2(sourceX, sourceZ);
+		const float difference = std::remainder(sourceYaw - playerYaw, 2.0f * std::numbers::pi_v<float>);
+		const float excess = (std::max)(0.0f, std::abs(difference) - 0.25f);
+		focusViewYawOffset_ = std::copysign((std::min)(0.45f, excess * 0.7f), difference);
+	}
+	return true;
+}
 void CameraController::SynchronizeToCamera(const Vector3& targetPosition)
 {
 	if (!camera_) {
@@ -369,6 +456,9 @@ void CameraController::SynchronizeToCamera(const Vector3& targetPosition)
 		targetPosition.z + focusOffset_.z,
 	};
 	lookAt_ = focus_;
+	// 初期化・演出からの同期では、以前の注目視線を引き継ぎません。
+	focusViewYawOffset_ = 0.0f;
+	keepFocusViewYaw_ = false;
 	cameraPosition_ = camera_->GetTranslate();
 
 	const Vector3 cameraOffset{
@@ -402,6 +492,23 @@ void CameraController::ResetToInitialState(const Vector3& targetPosition)
 	isAutoRecenterEnabled_ = autoRecenterEnabled;
 	isWallAvoidanceEnabled_ = wallAvoidanceEnabled;
 	Initialize(camera, targetPosition);
+}
+
+// 構え解除では現在値を消さず、Updateの補間と壁回避で通常視点へ戻します。
+void CameraController::ReturnToInitialView()
+{
+	keepFocusViewYaw_ = false;
+	const CameraController initial;
+	SetOrbitYaw(initial.targetOrbitYaw_);
+	manualDistance_ = initial.manualDistance_;
+	manualOrbitPitch_ = initial.manualOrbitPitch_;
+	lockedMinimumDistance_ = initial.lockedMinimumDistance_;
+	if (!hasAreaSettings_) {
+		targetDistance_ = manualDistance_;
+		targetOrbitPitch_ = manualOrbitPitch_;
+	}
+	distanceStepIndex_ = initial.distanceStepIndex_;
+	autoRecenterTimer_ = 0.0f;
 }
 
 void CameraController::SetAreaSettings(const CameraAreaSettings& settings)
@@ -689,7 +796,7 @@ void CameraController::ApplyCameraTransform()
 		lookAt_.z - cameraPosition_.z,
 	});
 	const float pitch = -std::asin(std::clamp(lookDirection.y, -1.0f, 1.0f));
-	const float yaw = std::atan2(lookDirection.x, lookDirection.z);
+	const float yaw = std::atan2(lookDirection.x, lookDirection.z) + focusViewYawOffset_;
 
 	camera_->SetTranslate(cameraPosition_);
 	camera_->SetRotate({ pitch, yaw, 0.0f });

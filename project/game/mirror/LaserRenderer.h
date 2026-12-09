@@ -18,8 +18,19 @@ class LaserRenderer
 public:
 	bool Initialize(Engine::DirectXCommon* dxCommon, size_t maximumSegmentCount = 32);
 	void Draw(const std::vector<LaserSegment>& segments, const Engine::Camera& camera);
+	// 光が近い位置と実際の接触点を鏡の見える面に描き、反射や当たり判定は変更しません。
+	void DrawMirrorImpacts(const std::vector<LaserSegment>& segments, const Mirror& mirror,
+		const Vector3& playerPosition, int mirrorSlot, const Engine::Camera& camera);
 	// 3D空間における光線の幅を設定する。
 	void SetBeamWidth(float width) { beamWidth_ = width; }
+	// 発射方向を見分ける必要がある光だけ、先端の描画幅を変えます。
+	void SetEndWidthRatio(float ratio) { endWidthRatio_ = ratio; }
+	// 危険Lightの発射元だけに光の核を表示します。
+	void SetSourceMarkerEnabled(bool enabled) { sourceMarkerEnabled_ = enabled; }
+	// 発射元モデルのサイズに合わせて、周囲の光も広さを変えます。
+	void SetSourceMarkerScale(float scale) { sourceMarkerScale_ = scale; }
+	// 発射元の電撃をLightと同じ時間で変化させます。
+	void SetSourceMarkerTime(float time) { sourceMarkerTime_ = time; }
 	// 背景と区別しやすい色へ、Laser全体の描画色を設定する。
 	void SetColor(const Vector4& color) { color_ = color; }
 	// Playerの残光だけを柔らかい面として描き、通常のLaserは従来の二枚の板を保ちます。
@@ -42,6 +53,7 @@ private:
 		Matrix4x4 viewProjection;
 		Vector4 color;
 		float softGlowMode = 0.0f;
+		float sourceMarkerTime = 0.0f;
 	};
 	// 一回のDraw専用のUpload領域です。鏡と通常画面が同じ値を上書きしないようにします。
 	struct DrawResources
@@ -68,8 +80,13 @@ private:
 	size_t maximumSegmentCount_ = 32;
 	Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature_;
 	Microsoft::WRL::ComPtr<ID3D12PipelineState> graphicsPipelineState_;
+	Microsoft::WRL::ComPtr<ID3D12PipelineState> slowDarkPipelineState_;
 	FrameResources frameResources_[kFrameSlotCount]{};
 	Vector4 color_{ 1.0f, 0.05f, 0.02f, 1.0f };
 	float beamWidth_ = 0.12f;
+	float endWidthRatio_ = 1.0f;
 	bool softGlowMode_ = false;
+	bool sourceMarkerEnabled_ = false;
+	float sourceMarkerScale_ = 1.0f;
+	float sourceMarkerTime_ = 0.0f;
 };
