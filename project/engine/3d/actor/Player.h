@@ -143,6 +143,10 @@ private:
 	Vector3 colliderCenterOffset_{};
 	//プレイヤーが最後に移動した方向を表す、Y軸回転角です。
 	float facingYaw_ = 0.0f;
+	// 斜め入力を離す瞬間の片キー残りでは、少しの間だけ向きを保ちます。
+	bool diagonalFacingPending_ = false;
+	bool suppressFacingTurn_ = false;
+	float singleAxisAfterDiagonalTime_ = 0.0f;
 	//現在の移動速度。今回はY方向の落下・ジャンプに使用する
 	Vector3 velocity_{};
 	// このフレームに入力された、Camera基準へ変換済みの移動方向です。

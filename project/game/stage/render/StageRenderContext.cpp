@@ -1,4 +1,4 @@
-#include "StageRenderContext.h"
+﻿#include "StageRenderContext.h"
 
 #include "CarryableMirror.h"
 #include "DirectXCommon.h"
@@ -8,6 +8,7 @@
 #include "Player.h"
 #include "SkyBox.h"
 #include "StageLighting.h"
+#include "StageHazardLights.h"
 #include "StageMapRuntime.h"
 #include "StagePauseOverlay.h"
 
@@ -20,6 +21,10 @@ void StageRenderContext::Prepare(const Context& context)
 		context.lighting.GetPointLight(),
 		context.lighting.GetSpotLights());
 	renderContext.UpdateObjects(context.sceneObjects);
+	// 発射元は光線の更新後、Stage全体と同じ照明で描画準備します。
+	if (context.hazardLights) {
+		context.hazardLights->PrepareSourceModels(renderContext, context.moveLightScale);
+	}
 	context.stageMapRuntime.UpdateRenderObjects(renderContext);
 	for (const auto& fixedMirror : context.fixedMirrors) {
 		if (fixedMirror) {
@@ -56,6 +61,10 @@ void StageRenderContext::Prepare(const Context& context)
 			context.showPickupPrompt && context.player,
 			static_cast<float>(directXCommon->GetClientWidth()),
 			static_cast<float>(directXCommon->GetClientHeight()));
+		// 注目先の目印も現在のCameraに合わせて準備します。
+		context.pauseOverlay->UpdateFocusMarker(context.activeCamera,
+			context.focusPosition ? *context.focusPosition : Vector3{}, context.showPickupPrompt && context.focusPosition,
+			static_cast<float>(directXCommon->GetClientWidth()), static_cast<float>(directXCommon->GetClientHeight()));
 		// PlayerとCameraの更新後、失敗時のNoE案内を頭上へ合わせます。
 		if (context.player) {
 			const MyMath::Sphere& sphere = context.player->GetSphere();

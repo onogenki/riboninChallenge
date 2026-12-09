@@ -100,7 +100,8 @@ void StageLighting::UpdateLaserSpotLights(
 		[this, &lightIndex](
 			const std::vector<LaserSegment>& segments,
 			const Vector4& color,
-			float intensity)
+			float intensity,
+			bool narrowHorizontal)
 	{
 		for (const LaserSegment& segment : segments) {
 			if (lightIndex >= spotLights_.size()) {
@@ -118,28 +119,35 @@ void StageLighting::UpdateLaserSpotLights(
 
 			// Laserの始点・方向・遮蔽物までの長さを、そのまま円錐Lightへ使います。
 			Engine::Object3d::SpotLight& spotLight = spotLights_[lightIndex++];
-			spotLight.color = color;
+			// 減速中は、床や壁へ当たる色も光線と同じ割合だけ暗くします。
+			const float brightness = 1.0f - std::clamp(segment.slowVisualAmount, 0.0f, 1.0f) * 0.22f;
+			spotLight.color = { color.x * brightness, color.y * brightness, color.z * brightness, color.w };
 			spotLight.position = segment.start;
 			spotLight.direction = Normalize(segmentDirection);
-			spotLight.intensity = intensity;
-			spotLight.distance = segmentLength + 0.35f;
+			// 照明の復帰後に床が白く飛ばないよう、光線周辺への照射を控えめにします。
+			spotLight.intensity = intensity * 0.80f;
+			spotLight.distance = segmentLength * (narrowHorizontal ? 0.75f : 1.25f) + 0.35f;
 			spotLight.decay = 1.20f;
-			spotLight.cosAngle = 0.82f;
-			spotLight.cosFalloffStart = 0.96f;
+			// 光の中心は保ったまま照射の円錐を絞り、周囲への広がりを小さくします。
+			spotLight.cosAngle = narrowHorizontal ? 0.96f : 0.90f;
+			spotLight.cosFalloffStart = narrowHorizontal ? 0.985f : 0.97f;
+			// Laserだけ周辺を滑らかに減衰させ、通常SpotLightの設定は維持します。
+			spotLight.padding[0] = 1.0f;
 		}
 	};
 
 	// 優先順位・色・強さを一組のデータとして並べ、全Lightに同じ変換を行います。
-	struct LaserLighting { const std::vector<LaserSegment>* segments; Vector4 color; float intensity; };
+	struct LaserLighting { const std::vector<LaserSegment>* segments; Vector4 color; float intensity; bool narrowHorizontal; };
 	const LaserLighting sources[] = {
-		{ &hazardLights.GetStaticSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
-		{ &hazardLights.GetCeilingSweepSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f },
-		{ &hazardLights.GetHorizontalMoveSegments(), { 1.00f, 0.82f, 0.10f, 1.0f }, 3.0f },
-		{ &hazardLights.GetBottomPulseSegments(), { 0.15f, 0.55f, 1.00f, 1.0f }, 3.4f },
-		{ &hazardLights.GetOrbitSegments(), { 0.20f, 1.00f, 0.35f, 1.0f }, 2.8f },
+		{ &hazardLights.GetStaticSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f, false },
+		{ &hazardLights.GetCeilingSweepSegments(), { 0.95f, 0.20f, 1.00f, 1.0f }, 3.2f, false },
+		// 横向きの光は床の影を読みやすくするため、周囲の照射を薄くします。
+		{ &hazardLights.GetHorizontalMoveSegments(), { 1.00f, 0.82f, 0.10f, 1.0f }, 0.9f, true },
+		{ &hazardLights.GetBottomPulseSegments(), { 0.15f, 0.55f, 1.00f, 1.0f }, 3.4f, false },
+		{ &hazardLights.GetOrbitSegments(), { 0.20f, 1.00f, 0.35f, 1.0f }, 2.8f, false },
 	};
 	for (const LaserLighting& source : sources) {
-		addSegmentsAsSpotLights(*source.segments, source.color, source.intensity);
+		addSegmentsAsSpotLights(*source.segments, source.color, source.intensity, source.narrowHorizontal);
 	}
 }
 

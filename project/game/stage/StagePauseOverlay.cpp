@@ -21,6 +21,7 @@ namespace
 	};
 	constexpr const char* kCheckpointRetryTexture = "resources/font/RetryChuukan.png";
 	constexpr const char* kPauseGuideTexture = "resources/font/pauseSelect.png";
+	constexpr const char* kFocusTexture = "resources/debug/circle.png";
 	constexpr const char* kPickupTexture = "resources/font/E.png";
 	constexpr const char* kNoWarpTexture = "resources/font/NoE.png";
 	constexpr const char* kHpIconTexture = "resources/UI/riboninHP.png";
@@ -53,6 +54,7 @@ bool StagePauseOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::D
 		!textureManager->LoadTexture(kPauseTexture) ||
 		!textureManager->LoadTexture(kPauseGuideTexture) ||
 		!textureManager->LoadTexture(kCheckpointRetryTexture) ||
+		!textureManager->LoadTexture(kFocusTexture) ||
 		!textureManager->LoadTexture(kPickupTexture) ||
 		!textureManager->LoadTexture(kNoWarpTexture) ||
 		!textureManager->LoadTexture(kHpIconTexture)) {
@@ -99,6 +101,11 @@ bool StagePauseOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::D
 	pauseGuide->SetTextureLeftTop({ 72.0f, 534.0f });
 	pauseGuide->SetTextureSize({ 1392.0f, 450.0f });
 	// 画像の寸法を変えても古い切り抜き座標で欠けないよう、E.png全体を使います。
+	auto focusSprite = std::make_unique<Engine::Sprite>();
+	if (!focusSprite->Initialize(spriteCommon, kFocusTexture)) { return false; }
+	focusSprite->SetAnchorPoint({ 0.5f, 0.5f });
+	focusSprite->SetLuminanceAlpha(true);
+	focusSprites_.push_back(std::move(focusSprite));
 	auto pickupSprite = std::make_unique<Engine::Sprite>();
 	if (!pickupSprite->Initialize(spriteCommon, kPickupTexture)) {
 		return false;
@@ -190,6 +197,37 @@ void StagePauseOverlay::UpdatePickupPrompt(
 	isPickupPromptVisible_ = true;
 }
 
+// 注目点の上を画面へ投影し、見えている範囲だけに目印を置きます。
+void StagePauseOverlay::UpdateFocusMarker(const Engine::Camera* camera, const Vector3& position,
+	bool enabled, float width, float height)
+{
+	isFocusMarkerVisible_ = false;
+	if (!enabled || !camera || focusSprites_.empty() || width <= 0.0f || height <= 0.0f) { return; }
+	const Matrix4x4& m = camera->GetViewProjectionMatrix();
+	const auto project = [&](const Vector3& p, Vector2& screen) {
+		const float x = p.x*m.m[0][0] + p.y*m.m[1][0] + p.z*m.m[2][0] + m.m[3][0];
+		const float y = p.x*m.m[0][1] + p.y*m.m[1][1] + p.z*m.m[2][1] + m.m[3][1];
+		const float z = p.x*m.m[0][2] + p.y*m.m[1][2] + p.z*m.m[2][2] + m.m[3][2];
+		const float w = p.x*m.m[0][3] + p.y*m.m[1][3] + p.z*m.m[2][3] + m.m[3][3];
+		if (!std::isfinite(w) || w <= 0.0f || z < 0.0f || z > w) { return false; }
+		screen = { (x / w + 1.0f) * width * 0.5f, (1.0f - y / w) * height * 0.5f };
+		return std::isfinite(screen.x) && std::isfinite(screen.y);
+	};
+	Vector2 sourceScreen{}, markerScreen{};
+	if (!project(position, sourceScreen) || sourceScreen.x < 0.0f || sourceScreen.x > width ||
+		sourceScreen.y < 0.0f || sourceScreen.y > height ||
+		!project({ position.x, position.y + 0.8f, position.z }, markerScreen)) { return; }
+	// 光源が画面内にある時、上へずらした目印が端で切れないようにします。
+	constexpr float markerSize = 52.0f;
+	const float marginX = (std::min)(markerSize * 0.5f, width * 0.5f);
+	const float marginY = (std::min)(markerSize * 0.5f, height * 0.5f);
+	auto* sprite = focusSprites_[0].get();
+	sprite->SetPosition({ std::clamp(markerScreen.x, marginX, width - marginX),
+		std::clamp(markerScreen.y, marginY, height - marginY) });
+	sprite->SetSize({ markerSize, markerSize });
+	sprite->Update();
+	isFocusMarkerVisible_ = true;
+}
 // ワープできない操作を受けた時だけ、短時間の案内を最初から表示します。
 void StagePauseOverlay::ShowNoWarpPrompt()
 {
@@ -361,6 +399,8 @@ void StagePauseOverlay::Finalize()
 	hpSprites_.clear();
 	pauseSprites_.clear();
 	pickupSprites_.clear();
+	focusSprites_.clear();
+	isFocusMarkerVisible_ = false;
 	noWarpSprites_.clear();
 	noWarpRemaining_ = 0.0f;
 	isNoWarpPromptVisible_ = false;

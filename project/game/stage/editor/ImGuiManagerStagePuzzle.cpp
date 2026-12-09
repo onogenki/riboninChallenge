@@ -1,4 +1,4 @@
-#include "ImGuiManager.h"
+﻿#include "ImGuiManager.h"
 
 #include "Camera.h"
 #include "Mirror.h"
@@ -33,6 +33,10 @@ bool ImGuiManager::StageLightingWindow(LevelLoader::LightingData& lighting)
 	isChanged |= ImGui::DragFloat("Point: radius", &lighting.pointRadius, 0.1f, 0.1f, 200.0f);
 	isChanged |= ImGui::DragFloat("Point: decay", &lighting.pointDecay, 0.01f, 0.01f, 5.0f);
 
+	// 発射元モデルだけを調整し、床やPlayerの材質を変更しません。
+	ImGui::SeparatorText("Moving Light Source Model");
+	isChanged |= ImGui::DragFloat("Model Scale", &lighting.moveLightScale, 0.01f, 0.1f, 10.0f);
+	ImGui::TextDisabled("Applies to all horizontal moving light sources.");
 	ImGui::SeparatorText("Three-Point Lighting");
 	for (size_t index = 0; index < lighting.spotLights.size(); ++index) {
 		LevelLoader::SpotLightData& spotLight = lighting.spotLights[index];

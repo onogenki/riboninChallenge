@@ -1,4 +1,4 @@
-#include"Object3d.hlsli"
+﻿#include"Object3d.hlsli"
 
 // 3Dモデルの材質、3種類のライト、環境マップを合成するピクセルシェーダー。
 struct Material
@@ -42,13 +42,14 @@ struct SpotLight
     float decay; //減衰率
     float cosAngle; //スポットライトの余韻
     float cosFalloffStart; //Falloff開始の角度
+    float smoothFalloff; // Laserの照射範囲を滑らかに弱める設定
 };
 
 struct SpotLightSet
 {
-    SpotLight lights[96];
     uint count;
     uint3 padding;
+    SpotLight lights[96];
 };
 
 struct PixelShaderOutput
@@ -197,6 +198,11 @@ PixelShaderOutput main(
         float attenuationFactor = pow(saturate(-distanceSpot / spotLight.distance + 1.0f), spotLight.decay);
         float cosAngle = dot(spotLightDirectionOnSurface, spotLight.direction);
         float falloffFactor = saturate((cosAngle - spotLight.cosAngle) / max(spotLight.cosFalloffStart - spotLight.cosAngle, 0.00001f));
+		// Laserの縁だけ明るさを滑らかに変え、光の中心ははっきり残します。
+        if (spotLight.smoothFalloff > 0.5f)
+        {
+            falloffFactor = smoothstep(0.0f, 1.0f, falloffFactor);
+        }
 
         float cosSpot = saturate(dot(N, -spotLightDirectionOnSurface));
         diffuseSpotLight +=
@@ -244,7 +250,6 @@ PixelShaderOutput main(
         float32_t3 cameraToPosition = normalize(input.worldPosition - gCamera.worldPosition);
         float32_t3 reflectedVector = reflect(cameraToPosition, N);
         float32_t4 environmentColor = gEnvironmentTexture.Sample(gSampler, reflectedVector);
-    
         output.color.rgb += environmentColor.rgb * gMaterial.environmentCoefficient;
     } 
     // アルファ

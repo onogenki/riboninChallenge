@@ -1,4 +1,4 @@
-#include "StageContactShadowRenderer.h"
+﻿#include "StageContactShadowRenderer.h"
 
 #include "Camera.h"
 #include "CarryableMirror.h"
@@ -157,6 +157,40 @@ void StageContactShadowRenderer::Draw(
 				std::clamp(fixedMirror->GetMirror().GetWidth() * 0.5f, 0.5f, 2.2f),
 				0.70f, fixedMirror->GetYaw(), 0.42f,
 				light.direction, light.strength, groundObbs);
+		}
+	}
+}
+
+// 光線を短い楕円でつなぎ、途中に床がない場合はその部分を描きません。
+void StageContactShadowRenderer::DrawHorizontalLightShadows(
+	Engine::Camera& camera, const std::vector<LaserSegment>& segments, const std::vector<OBB>& groundObbs)
+{
+	if (!shadow_) {
+		return;
+	}
+	for (size_t segmentIndex = 0; segmentIndex < segments.size(); ++segmentIndex) {
+		const LaserSegment& segment = segments[segmentIndex];
+		// 反射後は細い影を引き継ぎ、鏡を発射元と見間違えないようにします。
+		const bool reflected = segmentIndex > 0 && segments[segmentIndex - 1].hitMirror &&
+			Length(Subtract(segment.start, segments[segmentIndex - 1].end)) <= 0.02f;
+		const Vector3 delta = Subtract(segment.end, segment.start);
+		const float horizontalLength = std::sqrt(delta.x * delta.x + delta.z * delta.z);
+		if (horizontalLength < 0.1f || std::abs(delta.y) > horizontalLength * 0.25f) {
+			continue;
+		}
+		const int count = std::clamp(static_cast<int>(std::ceil(horizontalLength / 0.8f)), 1, 64);
+		const float yaw = std::atan2(delta.x, delta.z);
+		for (int index = 0; index < count; ++index) {
+			const float t = (static_cast<float>(index) + 0.5f) / static_cast<float>(count);
+			const Vector3 position = Add(segment.start, Multiply(t, delta));
+			float groundY = 0.0f;
+			if (FindGroundY(position, position.y, groundObbs, groundY)) {
+				// 発射元側を広くし、先端側は細くして影からも光の向きを読み取れます。
+				const float width = 0.70f * (reflected ? 0.20f : 1.0f - 0.80f * t);
+				// 隣の楕円を十分に重ね、床影が点線のように途切れるのを防ぎます。
+				DrawPlane(camera, position, groundY, width, horizontalLength / count * 1.8f,
+					yaw, 0.18f, 0.012f);
+			}
 		}
 	}
 }

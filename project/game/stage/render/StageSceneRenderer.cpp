@@ -48,6 +48,9 @@ void StageSceneRenderer::Draw(const Context& context)
 		context.object3dCommon->SetCommonDrawSetting();
 	}
 	if (context.contactShadows && context.groundObbs) {
+		// 横方向の危険Lightも床への位置と発射方向が分かるよう影を付けます。
+		context.contactShadows->DrawHorizontalLightShadows(
+			*context.activeCamera, context.hazardLights->GetHorizontalMoveSegments(), *context.groundObbs);
 		// 床と鏡面の後、Playerより前に描き、透明な影が球や鏡面を黒く覆わないようにします。
 		context.contactShadows->Draw(
 			*context.activeCamera,
@@ -90,7 +93,25 @@ void StageSceneRenderer::Draw(const Context& context)
 	// 後続Objectが通常Pipelineを前提にできるよう、描画設定を戻します。
 	context.object3dCommon->SetCommonDrawSetting();
 	// 固定鏡がないStageでも、JSONで配置した危険Lightは当たり判定と一緒に表示します。
+	// 発射元モデルは通常の3D描画で先に描き、その後で光線を重ねます。
+	context.hazardLights->DrawSourceModels(*context.activeCamera);
 	context.hazardLights->Draw(*context.activeCamera);
+	// 携帯鏡の見える面へ、持っている時も置いている時も予兆と接触位置を重ねます。
+	if (context.player) {
+		if (context.carryableMirror && context.carryableMirror->IsActive()) {
+			context.hazardLights->DrawMirrorImpacts(
+				*context.activeCamera, context.carryableMirror->GetMirror(), context.player->GetPosition(), 0);
+		}
+		if (context.additionalCarryableMirrors) {
+			for (size_t index = 0; index < context.additionalCarryableMirrors->size(); ++index) {
+				const auto& mirror = (*context.additionalCarryableMirrors)[index];
+				if (mirror && mirror->IsActive()) {
+					context.hazardLights->DrawMirrorImpacts(
+						*context.activeCamera, mirror->GetMirror(), context.player->GetPosition(), static_cast<int>(index) + 1);
+				}
+			}
+		}
+	}
 	// Goalの光は台座とPlayerの後に描き、白い芯と柔らかい外側を同じCameraへ重ねます。
 	if (context.goal) {
 		context.goal->DrawLight(*context.activeCamera);

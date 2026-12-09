@@ -2,10 +2,19 @@
 
 #include "Collision.h"
 #include <algorithm>
+#include <cmath>
 #include "MyMath.h"
 #include <limits>
 
 using namespace MyMath;
+
+// 横持ち鏡で使う水平な送り先を保持し、無効な方向なら補助を使いません。
+void Laser::SetHorizontalMirrorAim(const Mirror* mirror, const Vector3& direction)
+{
+	const Vector3 horizontal{ direction.x, 0.0f, direction.z };
+	horizontalAimDirection_ = Normalize(horizontal);
+	horizontalAimMirror_ = Length(horizontalAimDirection_) > 0.0001f ? mirror : nullptr;
+}
 
 void Laser::Update(const std::vector<const Mirror*>& mirrors)
 {
@@ -114,6 +123,7 @@ void Laser::Update(
 			nearestHit.position,
 			nearestHit.canReflect,
 			nearestMirrorIndex,
+			true,
 		});
 		// 裏面は反射しない板です。Lightをこの位置で止め、PlayerやSwitchへ抜けさせません。
 		if (!nearestHit.canReflect) {
@@ -121,6 +131,17 @@ void Laser::Update(
 		}
 		remainingDistance -= nearestDistance;
 		rayDirection = Normalize(mirrors[nearestMirrorIndex]->ReflectDirection(rayDirection));
+		// 横持ちの対象鏡では上下の反射角を残し、水平だけをPlayerの反対方向へそろえます。
+		if (mirrors[nearestMirrorIndex] == horizontalAimMirror_) {
+			const float originalHorizontalLength = std::sqrt(rayDirection.x * rayDirection.x + rayDirection.z * rayDirection.z);
+			// 真上・真下に近い光にも少し前進を加え、水平な初期姿勢でもPlayer側へ戻りにくくします。
+			const float horizontalLength = (std::max)(originalHorizontalLength, 0.30f);
+			if (horizontalLength > originalHorizontalLength) {
+				rayDirection.y = std::copysign(std::sqrt((std::max)(0.0f, 1.0f - horizontalLength * horizontalLength)), rayDirection.y);
+			}
+			rayDirection.x = horizontalAimDirection_.x * horizontalLength;
+			rayDirection.z = horizontalAimDirection_.z * horizontalLength;
+		}
 		rayOrigin = {
 			nearestHit.position.x + rayDirection.x * kSurfaceOffset,
 			nearestHit.position.y + rayDirection.y * kSurfaceOffset,
@@ -157,6 +178,8 @@ void Laser::ClipByObbs(const std::vector<OBB>& blockingObbs, float padding)
 		};
 		segment.hitMirror = false;
 		segment.mirrorIndex = 0;
+		segment.touchedMirror = false;
+		segment.impactMirrorSlot = -1;
 		segments_.erase(segments_.begin() + static_cast<std::ptrdiff_t>(segmentIndex + 1), segments_.end());
 		return;
 	}

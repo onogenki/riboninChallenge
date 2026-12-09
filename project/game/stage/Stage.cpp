@@ -203,6 +203,11 @@ void Stage::Initialize()
 {
 	const std::string stageLogPrefix = "Stage " + std::to_string(GetStageId()) + " initialization failed: ";
 	isStageReady_ = false;
+	// 新しいStageへ前回の注目・構え状態を持ち越しません。
+	focusedHazardType_ = -1;
+	wasFocusMirrorCarried_ = false;
+	wasVerticalGuard_ = false;
+	waitForVerticalGuardRelease_ = false;
 	pauseState_ = &GetPlayingMode();
 	mirrorWarpHoldSeconds_ = 0.0f;
 	mirrorWarpHoldEligible_ = false;
@@ -334,7 +339,7 @@ bool Stage::InitializeStageGimmicks()
 		mirrorFloorHeight_);
 
 	// 危険Lightの色・太さ・描画用Rendererは、軌道と同じギミック部品が所有します。
-	if (!hazardLights_.Initialize(dxCommon)) {
+	if (!hazardLights_.Initialize(dxCommon, object3dCommon_)) {
 		return false;
 	}
 	// Goalの光柱と白画面は専用部品へ生成を任せ、初期化失敗を描画成功として扱いません。
@@ -599,7 +604,7 @@ void Stage::InitializeGameplaySmoke()
 			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.4f, false, false);
 			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 			const bool noWarpHidden = !stagePauseOverlay_->IsNoWarpPromptVisible();
-			// 中間地点では置いた鏡だけを移し、所持中は位置を変えずに復帰先を更新します。
+			// 中間地点では現在の鏡を動かさず、死亡・E操作の復帰先だけ更新します。
 			bool checkpointOk = true;
 			if (hasCheckpoint_) {
 				checkpointReached_ = false;
@@ -607,9 +612,8 @@ void Stage::InitializeGameplaySmoke()
 				carryableMirror_->SetDroppedPosition(droppedPosition);
 				player_->SetPosition(checkpointPosition_);
 				UpdateCheckpoint();
-				const bool primaryMoves = std::find(checkpoints_[0].mirrorNames.begin(),
-					checkpoints_[0].mirrorNames.end(), carryableMirrorName_) != checkpoints_[0].mirrorNames.end();
-				const Vector3 expectedPosition = primaryMoves ? checkpointMirrorPosition_ : droppedPosition;
+				const Vector3 expectedPosition = droppedPosition;
+
 				const bool movedDropped = checkpointReached_ &&
 					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), expectedPosition)) < 0.001f;
 				// 死亡演出完了後の実際の復帰処理で、Playerと鏡が中間地点へ戻ることを確認します。
@@ -660,9 +664,12 @@ void Stage::InitializeGameplaySmoke()
 				UpdateCheckpoint();
 				const bool firstReached = activeCheckpointIndex_ == 0 &&
 					(savedOtherActive.empty() || !additionalCarryableMirrors_[0] || additionalCarryableMirrors_[0]->IsActive() == savedOtherActive[0]);
+				// 二つ目に到達しても、すでに置かれている鏡はその場に残ります。
+				const Vector3 droppedBeforeSecond = carryableMirror_->GetMirror().GetCenter();
 				player_->SetPosition(checkpoints_[1].position);
 				UpdateCheckpoint();
-				multipleCheckpointsOk = firstReached && activeCheckpointIndex_ == 1;
+				multipleCheckpointsOk = firstReached && activeCheckpointIndex_ == 1 &&
+					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), droppedBeforeSecond)) < 0.001f;
 				for (size_t slot = 0; slot < checkpoints_[1].mirrorNames.size(); ++slot) {
 					const std::string& name = checkpoints_[1].mirrorNames[slot];
 					const Vector3& expected = checkpoints_[1].mirrorPositions[slot];
@@ -851,7 +858,7 @@ void Stage::InitializeGameplaySmoke()
 					const bool bothRelocated = carryableMirror_.get() == first && first->IsCarried() &&
 						Length(Subtract(first->GetStartPosition(), two.mirrorPositions[0])) < 0.001f &&
 						Length(Subtract(second->GetStartPosition(), two.mirrorPositions[1])) < 0.001f &&
-						Length(Subtract(second->GetMirror().GetCenter(), two.mirrorPositions[1])) < 0.001f;
+						Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f;
 					checkpoints_.resize(originalCheckpointCount);
 					first->SetCarried(false);
 					multipleMirrorsOk = multipleMirrorsOk && distinctStarts && selectedSecond && restoredFirst &&
@@ -1197,6 +1204,121 @@ void Stage::InitializeGameplaySmoke()
 				noWarpBeforePickup && canRecall && recallConsumed && restored &&
 				waitsForHold && warped && nearMirror && onlyOnce && avoidedWall && foundSameSide && rejectsBlocked;
 		},
+		[this]()
+		{
+			// 自動確認中だけ仮のLightを用い、消えた反射線から元の線へ戻る実処理を検証します。
+			const std::vector<LaserSegment> savedSources = hazardLights_.GetStaticLightSources();
+			const Vector3 position = player_->GetPosition();
+			const Vector3 start = Add(position, Vector3{ 0.0f, 0.0f, 4.0f });
+			const Vector3 end = Add(position, Vector3{ 4.0f, 0.0f, 4.0f });
+			hazardLights_.SetStaticLights({ { start, end, false, 0 } });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			focusedHazardType_ = 4;
+			focusedHazardSource_ = 0;
+			focusedHazardPart_ = 1;
+			focusedHazardLastPosition_ = Add(position, Vector3{ 2.0f, 0.0f, 6.0f });
+			wasFocusMirrorCarried_ = false;
+			wasVerticalGuard_ = false;
+			Vector3 actual{};
+			const bool restored = UpdateHazardFocus(actual, false) && focusedHazardPart_ == 0 &&
+				Length(Subtract(actual, start)) < 0.001f;
+			// 元のLight自体がなくなった場合は、別のLightへ切り替わらず注目を解除します。
+			hazardLights_.SetStaticLights({});
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			const bool vanished = !UpdateHazardFocus(actual, false) && focusedHazardType_ < 0;
+			// 点滅するLightだけは、消灯中も直前の位置へ注目し続けます。
+			focusedHazardType_ = 2;
+			focusedHazardLastPosition_ = start;
+			const bool waitsForPulse = UpdateHazardFocus(actual, false) && focusedHazardType_ == 2 && Length(Subtract(actual, start)) < 0.001f;
+			focusedHazardType_ = -1;
+			// 二本目を注目した状態で両Lightを動かし、別の一本目へ切り替わらないことを確認します。
+			const LaserSegment firstLight{ Add(position, Vector3{ -4.0f, 0.0f, 4.0f }), start, false, 0 };
+			const LaserSegment secondLight{ Add(position, Vector3{ 4.0f, 0.0f, 5.0f }),
+				Add(position, Vector3{ 8.0f, 0.0f, 5.0f }), false, 0 };
+			hazardLights_.SetStaticLights({ firstLight, secondLight });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			focusedHazardType_ = 4;
+			focusedHazardSource_ = 1;
+			focusedHazardPart_ = 0;
+			focusedHazardT_ = 0.5f;
+			const bool secondSelected = UpdateHazardFocus(actual, false) &&
+				Length(Subtract(actual, secondLight.start)) < 0.001f;
+			// 構えを解いても注目先を維持し、再度のClickを必要としないことを確認します。
+			wasVerticalGuard_ = true;
+			const bool focusSurvivesGuardRelease = UpdateHazardFocus(actual, false) && focusedHazardType_ == 4 && focusedHazardSource_ == 1;
+			const Vector3 movement{ 1.0f, 0.0f, 2.0f };
+			const LaserSegment movedLight{ Add(secondLight.start, movement), Add(secondLight.end, movement), false, 0 };
+			hazardLights_.SetStaticLights({ firstLight, movedLight });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			const bool followedSameLight = UpdateHazardFocus(actual, false) && focusedHazardSource_ == 1 &&
+				Length(Subtract(actual, movedLight.start)) < 0.001f;
+			// 対象だけが遠くへ離れた場合も、近くの別Lightへ移らず注目を解除します。
+			const Vector3 farShift{ 60.0f, 0.0f, 0.0f };
+			const LaserSegment farLight{ Add(movedLight.start, farShift), Add(movedLight.end, farShift), false, 0 };
+			hazardLights_.SetStaticLights({ firstLight, farLight });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			const bool farCancelled = !UpdateHazardFocus(actual, false) && focusedHazardType_ < 0;
+			// 画面上の二本のLightのうち、Mouseに近い方だけが選ばれることを確認します。
+			const LaserSegment upper{ Add(position, Vector3{ -0.6f, 0.4f, 0.5f }),
+				Add(position, Vector3{ 0.6f, 0.4f, 0.5f }), false, 0 };
+			const LaserSegment lower{ Add(position, Vector3{ -0.6f, -0.2f, 0.5f }),
+				Add(position, Vector3{ 0.6f, -0.2f, 0.5f }), false, 0 };
+			hazardLights_.SetStaticLights({ upper, lower });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			Matrix4x4 testView = MakeIdentity4x4();
+			testView.m[3][0] = -position.x; testView.m[3][1] = -position.y; testView.m[3][2] = -position.z;
+			const bool selectedNearest = SelectHazardForFocus(testView, {}, { 200.0f, 200.0f }, { 100.0f, 120.0f }) &&
+				focusedHazardType_ == 4 && focusedHazardSource_ == 1;
+			focusedHazardType_ = -1;
+			const bool selectedDistantCursor = SelectHazardForFocus(testView, {}, { 200.0f, 200.0f }, { 100.0f, 190.0f }) &&
+				focusedHazardType_ == 4 && focusedHazardSource_ == 1;
+			// 光源から離れた線上でも、クリックした光線の光源を選びます。
+			const LaserSegment longBeam{ Add(position, Vector3{ -0.9f, 0.0f, 0.5f }),
+				Add(position, Vector3{ 0.8f, 0.0f, 0.5f }), false, 0 };
+			const LaserSegment otherBeam{ Add(position, Vector3{ 0.7f, 0.3f, 0.5f }),
+				Add(position, Vector3{ 0.9f, 0.3f, 0.5f }), false, 0 };
+			hazardLights_.SetStaticLights({ longBeam, otherBeam });
+			hazardLights_.UpdateStaticOnly(nullptr, {});
+			focusedHazardType_ = -1;
+			const bool selectedBeamEnd = SelectHazardForFocus(testView, {}, { 200.0f, 200.0f }, { 180.0f, 100.0f }) &&
+				focusedHazardType_ == 4 && focusedHazardSource_ == 0 && focusedHazardPart_ == 0;
+			// 手前で切れた線と遠近法の線を、画面上の位置から正しい3D位置へ戻せるか確認します。
+			const Matrix4x4 identity = MakeIdentity4x4();
+			const LaserSegment nearCrossing{ { -0.6f, 0.0f, -0.5f }, { 0.6f, 0.0f, 0.5f }, false, 0 };
+			float distanceSquared = 0.0f, worldT = 0.0f;
+			const bool nearProjection = ProjectHazardForFocus(nearCrossing, identity, {}, { 200.0f, 200.0f },
+				{ 130.0f, 100.0f }, distanceSquared, worldT) && distanceSquared < 0.001f && std::abs(worldT - 0.75f) < 0.001f;
+			Matrix4x4 perspective{};
+			perspective.m[0][0] = perspective.m[1][1] = perspective.m[2][2] = perspective.m[2][3] = 1.0f;
+			perspective.m[3][2] = -1.0f;
+			const LaserSegment depthSegment{ { 0.0f, 0.0f, 2.0f }, { 2.0f, 0.0f, 4.0f }, false, 0 };
+			const bool perspectiveProjection = ProjectHazardForFocus(depthSegment, perspective, {}, { 200.0f, 200.0f },
+				{ 125.0f, 100.0f }, distanceSquared, worldT) && distanceSquared < 0.001f && std::abs(worldT - 1.0f / 3.0f) < 0.001f;
+			const LaserSegment behind{ { 0.0f, 0.0f, -2.0f }, { 1.0f, 0.0f, -1.0f }, false, 0 };
+			const bool hiddenRejected = !ProjectHazardForFocus(behind, identity, {}, { 200.0f, 200.0f },
+				{ 100.0f, 100.0f }, distanceSquared, worldT);
+			// 画面上端の光源でも目印が切れず、画面外・注目解除時には表示されないことを確認します。
+			Engine::Camera markerCamera;
+			markerCamera.Update();
+			const float markerDepth = 5.0f;
+			const float sourceY = (1.0f - 20.0f / 720.0f) * markerDepth / markerCamera.GetProjectionMatrix().m[1][1];
+			stagePauseOverlay_->UpdateFocusMarker(&markerCamera, { 0.0f, sourceY, markerDepth }, true, 1280.0f, 720.0f);
+			const auto& markerSprites = stagePauseOverlay_->GetFocusSprites();
+			const bool markerAtEdge = stagePauseOverlay_->IsFocusMarkerVisible() && !markerSprites.empty() &&
+				std::abs(markerSprites.front()->GetPosition().y - 26.0f) < 0.01f;
+			stagePauseOverlay_->UpdateFocusMarker(&markerCamera, { 0.0f, sourceY, markerDepth }, false, 1280.0f, 720.0f);
+			const bool markerHiddenWhenDisabled = !stagePauseOverlay_->IsFocusMarkerVisible();
+			stagePauseOverlay_->UpdateFocusMarker(&markerCamera, { 0.0f, sourceY + 3.0f, markerDepth }, true, 1280.0f, 720.0f);
+			const bool markerHiddenOutside = !stagePauseOverlay_->IsFocusMarkerVisible();
+			// 仮のLightと注目状態を残さず、通常のStage初期状態へ戻します。
+			hazardLights_.SetStaticLights(savedSources);
+			hazardLights_.Reset();
+			focusedHazardType_ = -1;
+			wasFocusMirrorCarried_ = false;
+			wasVerticalGuard_ = false;
+			return restored && vanished && waitsForPulse && secondSelected && focusSurvivesGuardRelease && followedSameLight && farCancelled && selectedNearest && selectedDistantCursor && selectedBeamEnd &&
+				nearProjection && perspectiveProjection && hiddenRejected && markerAtEdge && markerHiddenWhenDisabled && markerHiddenOutside;
+		},
 	});
 }
 
@@ -1415,6 +1537,9 @@ void Stage::Update()
 		if (!isStageStartPlaying && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
 			UpdateCarryMirrorParticles(deltaTime);
 		}
+		// 無敵中もPlayerの実位置を使い、遠ざかった光源の減速を解除します。
+		if (player_) { hazardLights_.SetSlowPlayerPosition(player_->GetPosition()); }
+		else { hazardLights_.ClearSlowPlayerPosition(); }
 		if (!fixedMirrors_.empty() || hasExplicitMovingLights_) {
 			// Lightの反射結果を同じフレームでSwitchへ渡せるよう、この順番で更新します。
 			StageGimmickContext gimmickContext{};
@@ -1440,7 +1565,7 @@ void Stage::Update()
 				stageLightWarning_.Update(*player_, hazardLights_, deltaTime);
 			}
 			if (checkPlayerCollision && !isStageStartPlaying &&
-				hazardLights_.IsPlayerHit()) {
+				IsPlayerHitByHazard()) {
 				if (player_) {
 					lightDeath_.Begin(*player_, stageLightWarning_);
 				}
@@ -1451,15 +1576,36 @@ void Stage::Update()
 				[this](const std::vector<LaserSegment>& sourceSegments)
 				{
 					return ReflectHazardLightSegments(sourceSegments);
-				});
+				}, deltaTime);
 			stageLighting_.UpdateLaserSpotLights(hazardLights_, &goalLight);
 			if (player_ && checkPlayerCollision) {
 				stageLightWarning_.Update(*player_, hazardLights_, deltaTime);
-				if (!isStageStartPlaying && hazardLights_.IsPlayerHit()) {
+				if (!isStageStartPlaying && IsPlayerHitByHazard()) {
 					lightDeath_.Begin(*player_, stageLightWarning_);
 				}
 			}
 		}
+		// 横持ち鏡の接触点へ、ゴールと同じ丸い粒子を少量だけ静かに出します。
+		const std::vector<LaserSegment>* impactGroups[] = { &hazardLights_.GetCeilingSweepSegments(),
+			&hazardLights_.GetHorizontalMoveSegments(), &hazardLights_.GetBottomPulseSegments(),
+			&hazardLights_.GetOrbitSegments(), &hazardLights_.GetStaticSegments() };
+		const LaserSegment* mirrorImpact = nullptr;
+		if (carryableMirror_ && carryableMirror_->IsHorizontalHeld()) {
+			for (const auto* group : impactGroups) {
+				for (const LaserSegment& segment : *group) {
+					if (segment.horizontalMirrorImpact && segment.impactMirrorSlot == 0) { mirrorImpact = &segment; break; }
+				}
+				if (mirrorImpact) { break; }
+			}
+		}
+		if (mirrorImpact) {
+			mirrorImpactParticleTimer_ += deltaTime;
+			if (mirrorImpactParticleTimer_ >= 1.2f) {
+				mirrorImpactParticleTimer_ = 0.0f;
+				Engine::ParticleManager::GetInstance()->EmitPillarSparkle(
+					kCarryMirrorParticleGroup, 1, mirrorImpact->end, 0.7f, 0.08f, true);
+			}
+		} else { mirrorImpactParticleTimer_ = 0.0f; }
 		// 無敵中だけ点滅させ、死亡・クリア・開始演出の透明度には触れません。
 		if (player_ && !lightDeath_.IsPlaying() && !stageGoal_.IsPlaying() &&
 			(!stageStart_ || !stageStart_->IsPlaying())) {
@@ -1490,6 +1636,11 @@ void Stage::Update()
 
 	// ---------- カメラとデバッグ UI の更新 ----------
 	if (lightDeath_.IsPlaying() || stageGoal_.IsPlaying()) {
+		// 演出後に古いLightへ注目したままにならないよう解除します。
+		focusedHazardType_ = -1;
+		wasVerticalGuard_ = false;
+		wasFocusMirrorCarried_ = false;
+		if (cameraController_) { cameraController_->SetGuardViewEnabled(false); }
 		// 死亡時はCameraを固定し、Goal中は演出部品が動かしたCameraの行列を更新します。
 		cameraManager_->Update();
 	} else {
@@ -1505,7 +1656,7 @@ void Stage::Update()
 			player_->GetSphere(),
 			cameraManager_->GetActiveCamera(),
 			player_->IsColliding(),
-			hazardLights_.IsPlayerHit());
+			IsPlayerHitByHazard());
 	}
 	DrawStagePuzzleDebugUi();
 	DrawStageEditorUi();
@@ -1567,8 +1718,14 @@ void Stage::PrepareStageRenderObjects()
 		ImGuiManager::GetInstance()->IsGameViewActive(),
 		IsPausePlaying() && stageGoal_.IsPlaying() &&
 		ImGuiManager::GetInstance()->IsGameViewActive() };
+	// 発射元の見た目は同じStage照明とEditorの設定で描画前に準備します。
+	renderContext.hazardLights = &hazardLights_;
+	if (const auto* level = stageMapRepository_.GetLevelData()) {
+		renderContext.moveLightScale = level->lighting.moveLightScale;
+	}
 	renderContext.additionalCarryableMirrors = &additionalCarryableMirrors_;
 	renderContext.promptMirror = promptMirror;
+	renderContext.focusPosition = focusedHazardType_ >= 0 ? &focusedHazardLastPosition_ : nullptr;
 	renderContext.updateMirrorParticles = IsPausePlaying() &&
 		ImGuiManager::GetInstance()->IsGameViewActive();
 	StageRenderContext::Prepare(renderContext);
@@ -1645,6 +1802,9 @@ void Stage::Draw()
 			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetHpSprites());
 		SceneRenderPipeline::DrawSprites(
 			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetTabSprites());
+		if (stagePauseOverlay_->IsFocusMarkerVisible()) {
+			SceneRenderPipeline::DrawSprites(Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetFocusSprites());
+		}
 		if (stagePauseOverlay_->IsPickupPromptVisible()) {
 			// 鏡を拾える時だけ、3D描画後にE案内を鏡の上へ重ねます。
 			SceneRenderPipeline::DrawSprites(
@@ -1711,11 +1871,15 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 		return false;
 	}
 
-	// Mouse左右クリックで携帯Mirrorを構えている間は、Playerの移動・Jumpを弱めます。
+	// Game View内で携帯Mirrorを構える時だけ、鏡・Cameraと同じ条件で移動・Jumpを弱めます。
+	// Inspectorなどを操作しただけでは、Playerの速度や浮遊を変えません。
+	const Vector2 mouse = Engine::Input::GetInstance()->GetMouseScreen();
 	const bool isMirrorGuarding =
 		carryableMirror_ &&
 		carryableMirror_->IsCarried() &&
-		(Engine::Input::GetInstance()->IsMouseButtonPressed(0) ||
+		ImGuiManager::GetInstance()->IsMouseOverGameView(mouse.x, mouse.y) &&
+		((Engine::Input::GetInstance()->IsMouseButtonPressed(0) &&
+			!carryableMirror_->IsHorizontalHeld() && !waitForVerticalGuardRelease_) ||
 			Engine::Input::GetInstance()->IsMouseButtonPressed(1));
 	player_->SetMirrorGuardMode(isMirrorGuarding);
 	// 現在画面に映しているCameraの正面を渡し、WASDを画面基準の移動へ変換します。
@@ -1809,19 +1973,19 @@ void Stage::UpdateCheckpoint()
 		for (size_t slot = 0; slot < checkpoint.mirrorNames.size(); ++slot) {
 			if (carryableMirror_ && checkpoint.mirrorNames[slot] == carryableMirrorName_) {
 				checkpointMirrorPosition_ = checkpoint.mirrorPositions[slot];
+				const bool wasActive = carryableMirror_->IsActive();
 				carryableMirror_->SetActive(true);
-				carryableMirror_->SetStartPosition(checkpointMirrorPosition_);
-				// 置いていた鏡は中間地点で通常の向きへ戻し、所持中は手元を維持します。
-				if (!carryableMirror_->IsCarried()) { carryableMirror_->ResetForRespawn(); }
+				// 既に出現している鏡はその場に残し、未出現の鏡だけ新しい地点に出します。
+				carryableMirror_->SetRespawnPosition(checkpointMirrorPosition_);
+				if (!wasActive) { carryableMirror_->ResetForRespawn(); }
 			}
 			for (size_t other = 0; other < additionalCarryableMirrors_.size(); ++other) {
 				if (additionalCarryableMirrors_[other] && other < additionalCarryableMirrorNames_.size() &&
 					checkpoint.mirrorNames[slot] == additionalCarryableMirrorNames_[other]) {
+					const bool wasActive = additionalCarryableMirrors_[other]->IsActive();
 					additionalCarryableMirrors_[other]->SetActive(true);
-					additionalCarryableMirrors_[other]->SetStartPosition(checkpoint.mirrorPositions[slot]);
-					if (!additionalCarryableMirrors_[other]->IsCarried()) {
-						additionalCarryableMirrors_[other]->ResetForRespawn();
-					}
+					additionalCarryableMirrors_[other]->SetRespawnPosition(checkpoint.mirrorPositions[slot]);
+					if (!wasActive) { additionalCarryableMirrors_[other]->ResetForRespawn(); }
 					if (other < additionalCheckpointMirrorPositions_.size()) {
 						additionalCheckpointMirrorPositions_[other] = checkpoint.mirrorPositions[slot];
 					}
@@ -2051,11 +2215,9 @@ void Stage::UpdateStageCamera(float deltaTime, bool isStageStartPlaying)
 			stageStart_->UpdateCameraHandoff(deltaTime, *mainCamera_);
 		}
 		if (player_) {
+			// Event Cameraを通常の構え・注目より優先し、従来の切替条件を保ちます。
 			stageCameraEvents_.UpdateEventCamera(
-				*player_,
-				*cameraManager_,
-				collisionWorld_.GetCameraBoundaryObbs(),
-				deltaTime);
+				*player_, *cameraManager_, collisionWorld_.GetCameraBoundaryObbs(), deltaTime);
 			if (const std::string status = stageCameraEvents_.ConsumeStatus(); !status.empty()) {
 				stageEditor_.SetReloadStatus(status);
 			}
@@ -2083,21 +2245,92 @@ void Stage::UpdateMainCamera()
 
 	// 通常時のCameraは、矢印キー一回につき一段階だけ位置を変更する
 	Engine::Input* input = Engine::Input::GetInstance();
+	const Vector2 mouse = input->GetMouseScreen();
+	const bool verticalGuard = carryableMirror_ && carryableMirror_->IsCarried() && !carryableMirror_->IsHorizontalHeld() &&
+		!waitForVerticalGuardRelease_ &&
+		ImGuiManager::GetInstance()->IsMouseOverGameView(mouse.x, mouse.y) && input->IsMouseButtonPressed(0);
+	const bool wasFocused = focusedHazardType_ >= 0;
+	const bool wasGuarding = wasVerticalGuard_;
+	// 鏡を置いた時・横にした時は、その時のCamera方向を残します。
+	const bool releasedMirror = wasFocusMirrorCarried_ &&
+		(!carryableMirror_ || !carryableMirror_->IsCarried() || carryableMirror_->IsHorizontalHeld());
+	Vector3 focusedPosition{};
+	const bool focused = UpdateHazardFocus(focusedPosition, verticalGuard);
+	// 注目開始時の向きを基準にし、移動中のPlayer回転がCamera目標へ連鎖しないようにします。
+	if (focused && !wasFocused) { focusCameraAnchorYaw_ = player_->GetFacingYaw(); hasPreviousFocusRelativeYaw_ = false; }
+	// 構え始めは移動後のPlayerの後方を基準にし、鏡の正面へ回り込みません。
+	if (focused && verticalGuard && !wasGuarding) { focusCameraAnchorYaw_ = player_->GetFacingYaw(); hasPreviousFocusRelativeYaw_ = false; }
+	// 注目と構えを終えたら現在の位置から初期の目標角度・距離へ戻します。
+	if (!verticalGuard && !focused && (wasFocused || wasGuarding)) {
+		if (releasedMirror) {
+			// 補間中の目標角度も現在値へ止め、解除後にLightを追わないようにします。
+			cameraController_->SetOrbitYaw(cameraController_->GetOrbitYaw());
+		} else {
+			// 構え・注目だけを解除した時は、開始時の通常視点へ滑らかに戻します。
+			cameraController_->ReturnToInitialView();
+		}
+	}
+	// 鏡を離す・横にする時は現在の視線を保持し、新しい構えでは通常の追従へ戻します。
+	if (releasedMirror && wasFocused) {
+		cameraController_->KeepFocusViewYaw(true);
+	} else if (verticalGuard && !wasGuarding) {
+		cameraController_->KeepFocusViewYaw(false);
+	}
+	cameraController_->SetGuardViewEnabled(verticalGuard);
+	cameraController_->SetFocusViewEnabled(focused);
+	if (focused) { cameraController_->SetFocusViewTarget(focusedPosition); }
 	bool isCameraStepInput = false;
-	if (input->TriggerKey(DIK_LEFT)) {
-		isCameraStepInput |= cameraController_->TryStepOrbit(1, collisionWorld_.GetCameraBoundaryObbs());
-	} else if (input->TriggerKey(DIK_RIGHT)) {
-		isCameraStepInput |= cameraController_->TryStepOrbit(-1, collisionWorld_.GetCameraBoundaryObbs());
-	}
-	if (input->TriggerKey(DIK_UP)) {
-		isCameraStepInput |= cameraController_->TryStepDistance(1, collisionWorld_.GetCameraBoundaryObbs());
-	} else if (input->TriggerKey(DIK_DOWN)) {
-		isCameraStepInput |= cameraController_->TryStepDistance(-1, collisionWorld_.GetCameraBoundaryObbs());
-	}
-
-	// Rを押すと、Playerが最後に向いた方向の後ろへCameraをゆっくり戻す
-	if (input->TriggerKey(DIK_R)) {
-		cameraController_->ResetBehindTarget(player_->GetFacingYaw());
+	if (focused) {
+		// 注目先の高さは使わず、PlayerとLightの水平方向だけをCameraの後方角度にします。
+		const Vector3 delta = Subtract(focusedPosition, player_->GetPosition());
+		if (delta.x * delta.x + delta.z * delta.z > 0.0001f) {
+			// 鏡を正面側から見る向きへ急反転しないよう、Player後方の範囲で注目します。
+			const float desiredYaw = std::atan2(delta.x, delta.z);
+			const float relativeYaw = std::remainder(desiredYaw - focusCameraAnchorYaw_, 6.283185307f);
+			// 構え中も注目先を横へ追えるよう、反転を避ける後方範囲まで使います。
+			const float focusYawLimit = 1.35f;
+			const float safeYaw = focusCameraAnchorYaw_ + std::clamp(relativeYaw, -focusYawLimit, focusYawLimit);
+			// 注目中は構えの有無にかかわらず、壁から離れられる角度を一度だけ選びます。
+			cameraController_->SetGuardBehindYaw(safeYaw, collisionWorld_.GetCameraBoundaryObbs());
+			// 壁回避候補も注目開始方向の裏側まで回らないようにします。
+			const float wallYaw = std::remainder(cameraController_->GetTargetOrbitYaw() - focusCameraAnchorYaw_, 6.283185307f);
+			const float finalYaw = focusCameraAnchorYaw_ + std::clamp(wallYaw, -focusYawLimit, focusYawLimit);
+			// 注目先が背後の境界を越えた時は、中央を横切らず安全な反対側へ切り替えます。
+			const bool crossesBehind = hasPreviousFocusRelativeYaw_ &&
+				std::abs(relativeYaw - previousFocusRelativeYaw_) > 3.141592654f;
+			// 壁で切替先が正面寄りになる時は、光源が画面下へ外れない位置まで待ちます。
+			const float wallTurn = std::abs(std::remainder(finalYaw - safeYaw, 6.283185307f));
+			const float cutThreshold = wallTurn > 1.0f ? 2.55f : 3.021592654f;
+			if (!crossesBehind || (std::abs(relativeYaw) < cutThreshold && cameraController_->TryCutFocusOrbit(finalYaw, collisionWorld_.GetCameraBoundaryObbs()))) {
+				cameraController_->SetOrbitYaw(finalYaw);
+				previousFocusRelativeYaw_ = relativeYaw;
+				hasPreviousFocusRelativeYaw_ = true;
+			} else {
+				// 切替先が壁なら、通り抜けず元の角度で安全な位置を待ちます。
+				cameraController_->SetOrbitYaw(cameraController_->GetOrbitYaw());
+			}
+		}
+	} else if (verticalGuard) {
+		// 縦構え中はPlayerの後方を保ち、手動Camera入力を受け付けません。
+		cameraController_->SetGuardBehindYaw(player_->GetFacingYaw(), collisionWorld_.GetCameraBoundaryObbs());
+	} else {
+		// 手動Camera操作を始めたら、鏡を離した時の視線保持を滑らかに解除します。
+		if (input->TriggerKey(DIK_LEFT) || input->TriggerKey(DIK_RIGHT) || input->TriggerKey(DIK_UP) ||
+			input->TriggerKey(DIK_DOWN) || input->TriggerKey(DIK_R)) {
+			cameraController_->KeepFocusViewYaw(false);
+		}
+		// 構え・注目がない時だけ、従来のCamera操作を使います。
+		if (input->TriggerKey(DIK_LEFT)) {
+			isCameraStepInput |= cameraController_->TryStepOrbit(1, collisionWorld_.GetCameraBoundaryObbs());
+		} else if (input->TriggerKey(DIK_RIGHT)) {
+			isCameraStepInput |= cameraController_->TryStepOrbit(-1, collisionWorld_.GetCameraBoundaryObbs());
+		}
+		if (input->TriggerKey(DIK_UP)) {
+			isCameraStepInput |= cameraController_->TryStepDistance(1, collisionWorld_.GetCameraBoundaryObbs());
+		} else if (input->TriggerKey(DIK_DOWN)) {
+			isCameraStepInput |= cameraController_->TryStepDistance(-1, collisionWorld_.GetCameraBoundaryObbs());
+		}
+		if (input->TriggerKey(DIK_R)) { cameraController_->ResetBehindTarget(player_->GetFacingYaw()); }
 	}
 
 	// Playerの進行方向だけを渡し、先読みと自動リセンターに使用する
