@@ -9,6 +9,7 @@
 void TitleEditor::ScanResourceShelf()
 {
 	SceneEditor::ScanResourceShelf(shelfState_);
+	shelfScanned_ = true;
 }
 
 // TitleSceneが渡したデータを使い、Edit Viewで必要なUIを一か所から表示します。
@@ -21,6 +22,9 @@ void TitleEditor::Draw(const Context& context)
 		!context.directionalLight || !context.pointLight || !context.spotLight) {
 		return;
 	}
+
+	// ゲーム開始時は素材棚を読まず、初めて編集する時に一覧を準備します。
+	if (!shelfScanned_) { ScanResourceShelf(); }
 
 	DrawModelShelf(context);
 	DrawInspector(context);
@@ -41,6 +45,7 @@ void TitleEditor::SelectSprite(size_t index)
 void TitleEditor::Finalize()
 {
 	shelfState_.entries.clear();
+	shelfScanned_ = false;
 	shelfState_.selectedEntry.clear();
 	shelfState_.message.clear();
 	modelViewportState_ = {};

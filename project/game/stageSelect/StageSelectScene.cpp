@@ -59,11 +59,17 @@ void StageSelectScene::Update()
 		static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight()));
 	ImGuiManager::GetInstance()->Begin("StageSelect");
 	ImGuiManager::GetInstance()->End();
-	if (ImGuiManager::GetInstance()->IsGameViewActive()) {
+	// フェード開始後もSceneは更新されるため、切替完了までは入力を受け付けません。
+	if (ImGuiManager::GetInstance()->IsGameViewActive() &&
+		!Engine::SceneManager::GetInstance()->IsTransitionInProgress()) {
 		Engine::Input* input = Engine::Input::GetInstance();
-		if (input->TriggerKey(DIK_BACK)) {
+		// ルール表示中と開閉したフレームは、裏側の画面遷移を受け付けません。
+		const bool wasRuleVisible = overlay_->IsRuleVisible();
+		if (input->TriggerKey(DIK_P)) { overlay_->ToggleRule(); }
+		const bool blockNavigation = wasRuleVisible || overlay_->IsRuleVisible();
+		if (!blockNavigation && input->TriggerKey(DIK_BACK)) {
 			Engine::SceneManager::GetInstance()->ChangeSceneWithFade("TITLE");
-		} else if (input->TriggerKey(DIK_SPACE)) {
+		} else if (!blockNavigation && input->TriggerKey(DIK_SPACE)) {
 			Engine::SceneManager::GetInstance()->ChangeSceneWithFade("STAGE1");
 		}
 	}

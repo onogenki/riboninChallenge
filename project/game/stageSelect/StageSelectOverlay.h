@@ -18,6 +18,9 @@ public:
 	bool Initialize(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
 	// 戻る案内を左上、見出しを上中央、Spaceを下中央へ配置します。
 	void Update(float clientWidth, float clientHeight);
+	// Pキーでルール画像の表示だけを切り替えます。
+	void ToggleRule();
+	bool IsRuleVisible() const { return ruleVisible_; }
 	// Scene終了時に所有するSpriteを解放します。
 	void Finalize();
 	// 描画処理には所有権を渡さず、案内画像の一覧だけを貸します。
@@ -25,4 +28,5 @@ public:
 
 private:
 	std::vector<std::unique_ptr<Engine::Sprite>> sprites_;
+	bool ruleVisible_ = false;
 };

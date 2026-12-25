@@ -191,6 +191,8 @@ void StageHazardLights::Reset()
 	bottomPulseWarningSegments_.clear();
 	orbitSegments_.clear();
 	staticSegments_.clear();
+	for (auto& trails : surfaceTrails_) { trails.clear(); }
+	for (auto& tracks : surfaceImpactTracks_) { tracks.clear(); }
 	time_ = 0.0f;
 	movingSlowStates_ = {};
 	staticSlowStates_.assign(staticLightSources_.size(), {});
@@ -247,6 +249,54 @@ void StageHazardLights::ApplySourceSlow(std::vector<LaserSegment>& segments, Sou
 	}
 }
 
+// 照射位置が動いた時だけ通過位置を記録し、目印を出さず1.2秒で消します。
+void StageHazardLights::UpdateSurfaceTrails(float deltaTime)
+{
+	const float dt = (std::max)(0.0f, deltaTime);
+	if (dt <= 0.0f) { return; }
+	const std::vector<LaserSegment>* groups[]{ &ceilingSweepSegments_, &horizontalMoveSegments_,
+		&bottomPulseSegments_, &orbitSegments_, &staticSegments_ };
+	for (size_t index = 0; index < surfaceTrails_.size(); ++index) {
+		auto& trails = surfaceTrails_[index];
+		auto& tracks = surfaceImpactTracks_[index];
+		for (auto& trail : trails) { trail.age += dt; }
+		trails.erase(std::remove_if(trails.begin(), trails.end(),
+			[](const LaserSurfaceTrail& trail) { return trail.age >= 1.2f; }), trails.end());
+		for (auto& track : tracks) { track.seen = false; }
+		for (size_t segmentIndex = 0; segmentIndex < groups[index]->size(); ++segmentIndex) {
+			const LaserSegment& segment = (*groups[index])[segmentIndex];
+			if (!segment.isReflected || !segment.hasSurfaceImpact || Length(segment.surfaceImpactNormal) < 0.0001f) { continue; }
+			auto found = std::find_if(tracks.begin(), tracks.end(), [&](const SurfaceImpactTrack& track) {
+				return track.segmentIndex == segmentIndex && track.sourceIndex == segment.sourceIndex;
+			});
+			if (found == tracks.end()) {
+				tracks.push_back({ segmentIndex, segment.sourceIndex, segment.surfaceImpactPosition, segment.surfaceImpactNormal, true, segment.horizontalReflection });
+				continue;
+			}
+			found->seen = true;
+			const float distance = Length(Subtract(found->position, segment.surfaceImpactPosition));
+			if (distance < 0.15f) { continue; }
+			// 突然別の面に移った時は結ばず、同じ面を通った元の位置だけを残します。
+			if (distance <= 2.0f && Dot(found->normal, segment.surfaceImpactNormal) > 0.9f) {
+				if (trails.size() >= 48) { trails.erase(trails.begin()); }
+				trails.push_back({ found->position, found->normal, 0.0f, found->horizontalReflection });
+			}
+			found->position = segment.surfaceImpactPosition;
+			found->horizontalReflection = segment.horizontalReflection;
+			found->normal = segment.surfaceImpactNormal;
+		}
+		// 横鏡の光が消えた時も最後の照射位置を残し、0.3秒後から薄くします。
+		for (const SurfaceImpactTrack& track : tracks) {
+			if (!track.seen && track.horizontalReflection) {
+				if (trails.size() >= 48) { trails.erase(trails.begin()); }
+				trails.push_back({ track.position, track.normal, 0.0f, true });
+			}
+		}
+		// 接触が途切れた線分の基準点を消し、別の場所で再開しても長い跡を作りません。
+		tracks.erase(std::remove_if(tracks.begin(), tracks.end(),
+			[](const SurfaceImpactTrack& track) { return !track.seen; }), tracks.end());
+	}
+}
 // 光源ごとの時計で危険Lightを作り、鏡との接触後に減速状態とPlayer接触を更新します。
 void StageHazardLights::Update(float deltaTime, const Sphere* playerSphere, const ReflectSegments& reflectSegments)
 {
@@ -366,6 +416,7 @@ void StageHazardLights::Update(float deltaTime, const Sphere* playerSphere, cons
 	ApplySourceSlow(bottomPulseSegments_, movingSlowStates_[2].data(), movingSlowStates_[2].size(), dt);
 	ApplySourceSlow(orbitSegments_, movingSlowStates_[3].data(), movingSlowStates_[3].size(), dt);
 	ApplySourceSlow(staticSegments_, staticSlowStates_.data(), staticSlowStates_.size(), dt);
+	UpdateSurfaceTrails(dt);
 	isPlayerHit_ = playerSphere && IsHitSphere(*playerSphere);
 }
 
@@ -392,6 +443,7 @@ void StageHazardLights::UpdateStaticOnly(const Sphere* playerSphere, const Refle
 	}
 	if (reflectSegments) { staticSegments_ = reflectSegments(staticSegments_); }
 	ApplySourceSlow(staticSegments_, staticSlowStates_.data(), staticSlowStates_.size(), deltaTime);
+	UpdateSurfaceTrails(deltaTime);
 	isPlayerHit_ = playerSphere && Laser::IsAnySegmentHitSphere(staticSegments_, *playerSphere, kCollisionPadding);
 }
 // 見えている危険Lightだけを対象とし、出現前の予告線でスイッチを動かしません。
@@ -474,7 +526,7 @@ void StageHazardLights::DrawSourceModels(Engine::Camera& camera) const
 	}
 }
 // 全危険Lightを同じCameraへ描画し、通常画面とMirror反射画面で同じ見た目にします。
-void StageHazardLights::Draw(const Engine::Camera& camera) const
+void StageHazardLights::Draw(const Engine::Camera& camera, const std::vector<MyMath::OBB>* guideFloors) const
 {
 	// Rendererと線分の組を従来の描画順に並べ、同じ描画手順を適用します。
 	struct DrawSource { LaserRenderer* renderer; const std::vector<LaserSegment>* segments; };
@@ -487,7 +539,30 @@ void StageHazardLights::Draw(const Engine::Camera& camera) const
 		{ staticRenderer_.get(), &staticSegments_ },
 	};
 	for (const DrawSource& source : sources) {
-		if (source.renderer) { source.renderer->Draw(*source.segments, camera); }
+		if (source.renderer) {
+			source.renderer->Draw(*source.segments, camera);
+			// 予告線は攻撃ではないため、接触や先端の火花を描きません。
+			if (source.renderer != bottomPulseWarningRenderer_.get()) { source.renderer->DrawEndEffects(*source.segments, camera); }
+			// Game Viewの床だけに重ね、未所持の鏡や予告Lightには出しません。
+			if (guideFloors) { source.renderer->DrawFloorGuide(*source.segments, *guideFloors, camera); }
+		}
+	}
+	// 光色ごとのRendererを使い、同じ履歴を通常Cameraと反射Cameraへ描きます。
+	LaserRenderer* trailRenderers[]{ ceilingSweepRenderer_.get(), horizontalMoveRenderer_.get(),
+		bottomPulseRenderer_.get(), orbitRenderer_.get(), staticRenderer_.get() };
+	for (size_t index = 0; index < surfaceTrails_.size(); ++index) {
+		if (!trailRenderers[index]) { continue; }
+		// 横鏡の現在の着地点を先に描き、動かして離れた場所は履歴で消します。
+		std::vector<LaserSurfaceTrail> visible;
+		const std::vector<LaserSegment>* groups[]{ &ceilingSweepSegments_, &horizontalMoveSegments_,
+			&bottomPulseSegments_, &orbitSegments_, &staticSegments_ };
+		for (const LaserSegment& segment : *groups[index]) {
+			if (segment.horizontalReflection && segment.hasSurfaceImpact) {
+				visible.push_back({ segment.surfaceImpactPosition, segment.surfaceImpactNormal, 0.0f, true });
+			}
+		}
+		visible.insert(visible.end(), surfaceTrails_[index].begin(), surfaceTrails_[index].end());
+		trailRenderers[index]->DrawSurfaceTrails(visible, camera);
 	}
 }
 

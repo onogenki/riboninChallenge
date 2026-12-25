@@ -70,7 +70,7 @@ public:
 	// 固定鏡がないStageでも、JSONの固定Lightだけを反射・接触判定へ渡します。
 	void UpdateStaticOnly(const MyMath::Sphere* playerSphere, const ReflectSegments& reflectSegments, float deltaTime = 0.0f);
 	// 更新済みの全危険Lightを、通常CameraまたはMirror反射Cameraへ描画します。
-	void Draw(const Engine::Camera& camera) const;
+	void Draw(const Engine::Camera& camera, const std::vector<MyMath::OBB>* guideFloors = nullptr) const;
 	// 携帯鏡に到達した位置を、各Lightの色でPlayer側へ描きます。
 	void DrawMirrorImpacts(const Engine::Camera& camera, const Mirror& mirror, const Vector3& playerPosition, int mirrorSlot) const;
 	// 発射位置・描画用Camera・照明を設定し、横Lightモデルを準備します。
@@ -86,6 +86,8 @@ public:
 	// 動かない直線Lightも反射後の線分を照明と警告に渡します。
 	const std::vector<LaserSegment>& GetStaticSegments() const { return staticSegments_; }
 	const std::vector<LaserSegment>& GetStaticLightSources() const { return staticLightSources_; }
+	// 描画履歴の寿命と接触位置を、ゲーム中の検証から読み取ります。
+	const std::vector<LaserSurfaceTrail>& GetSurfaceTrails(size_t lightType) const { return surfaceTrails_.at(lightType); }
 	// trueなら現在の危険LightがPlayerへ当たっています。
 	bool IsPlayerHit() const { return isPlayerHit_; }
 	// Playerとの接触候補を置いた鏡が遮る場合だけ、死亡を防ぎます。
@@ -94,6 +96,19 @@ public:
 	bool IsHitSphere(const MyMath::Sphere& sphere) const;
 
 private:
+	// 光種ごとに履歴を所有し、反射後の表面だけを1.2秒間記録します。
+	void UpdateSurfaceTrails(float deltaTime);
+	std::array<std::vector<LaserSurfaceTrail>, 5> surfaceTrails_{};
+	// 各線分の直近の照射位置を持ち、静止中は目印を出さず移動後だけ履歴へ渡します。
+	struct SurfaceImpactTrack {
+		size_t segmentIndex = 0;
+		size_t sourceIndex = 0;
+		Vector3 position{};
+		Vector3 normal{};
+		bool seen = false;
+		bool horizontalReflection = false;
+	};
+	std::array<std::vector<SurfaceImpactTrack>, 5> surfaceImpactTracks_{};
 	// PlayerとSwitchに同じ光の太さで接触判定を行います。
 	static constexpr float kCollisionPadding = 0.16f;
 	// 光源単位で時間を進め、同じ光源の三本は一つの減速状態を共有します。

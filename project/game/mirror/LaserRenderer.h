@@ -18,6 +18,14 @@ class LaserRenderer
 public:
 	bool Initialize(Engine::DirectXCommon* dxCommon, size_t maximumSegmentCount = 32);
 	void Draw(const std::vector<LaserSegment>& segments, const Engine::Camera& camera);
+	// 反射区間を床へ投影し、可視範囲と距離を示す点線を描きます。
+	void DrawFloorGuide(const std::vector<LaserSegment>& segments, const std::vector<MyMath::OBB>& groundObbs, const Engine::Camera& camera);
+	// 床上へ投影できた区間だけを返し、床外や床下には案内を作りません。
+	static bool ProjectBeamToFloor(const LaserSegment& segment, const MyMath::OBB& floor, Vector3& start, Vector3& end);
+	// 記録した照射位置へ、光の色を保った淡い表面の跡を描きます。
+	void DrawSurfaceTrails(const std::vector<LaserSurfaceTrail>& trails, const Engine::Camera& camera);
+	// 接触点と空中の終点を同じ描画処理で示し、他の攻撃にも再利用できます。
+	void DrawEndEffects(const std::vector<LaserSegment>& segments, const Engine::Camera& camera);
 	// 光が近い位置と実際の接触点を鏡の見える面に描き、反射や当たり判定は変更しません。
 	void DrawMirrorImpacts(const std::vector<LaserSegment>& segments, const Mirror& mirror,
 		const Vector3& playerPosition, int mirrorSlot, const Engine::Camera& camera);

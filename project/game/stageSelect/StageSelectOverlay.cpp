@@ -1,6 +1,7 @@
 #include "StageSelectOverlay.h"
 
 #include "DirectXCommon.h"
+#include "RuleOverlayLayout.h"
 #include "Sprite.h"
 #include "SpriteCommon.h"
 #include "TextureManager.h"
@@ -12,6 +13,9 @@ namespace
 	constexpr const char* kBackToTitleTexture = "resources/font/backSpaceTitle.png";
 	constexpr const char* kStageSelectTexture = "resources/font/stageSelect.png";
 	constexpr const char* kSpaceTexture = "resources/font/SPACE.png";
+	constexpr const char* kRuleGuideTexture = "resources/font/p.png";
+	constexpr const char* kRuleTexture = "resources/font/rule.png";
+	constexpr const char* kWhiteTexture = "resources/debug/white.png";
 	constexpr float kScreenMargin = 24.0f;
 }
 
@@ -31,7 +35,10 @@ bool StageSelectOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::
 	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
 	if (!textureManager->LoadTexture(kBackToTitleTexture) ||
 		!textureManager->LoadTexture(kStageSelectTexture) ||
-		!textureManager->LoadTexture(kSpaceTexture)) {
+		!textureManager->LoadTexture(kSpaceTexture) ||
+		!textureManager->LoadTexture(kRuleGuideTexture) ||
+		!textureManager->LoadTexture(kRuleTexture) ||
+		!textureManager->LoadTexture(kWhiteTexture)) {
 		return false;
 	}
 
@@ -59,6 +66,15 @@ bool StageSelectOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::
 	sprites_.push_back(std::move(backSprite));
 	sprites_.push_back(std::move(stageSelectSprite));
 	sprites_.push_back(std::move(spaceSprite));
+	// P案内の後にルールの白い背景と画像を登録し、操作方法を最前面に重ねます。
+	for (const char* texture : { kWhiteTexture, kRuleGuideTexture, kWhiteTexture, kRuleTexture }) {
+		auto sprite = std::make_unique<Engine::Sprite>();
+		if (!sprite->Initialize(spriteCommon, texture)) { return false; }
+		sprites_.push_back(std::move(sprite));
+	}
+	sprites_[4]->SetTextureLeftTop({ 108.0f, 366.0f });
+	sprites_[4]->SetTextureSize({ 555.0f, 91.0f });
+	ruleVisible_ = false;
 	Update(static_cast<float>(directXCommon->GetClientWidth()),
 		static_cast<float>(directXCommon->GetClientHeight()));
 	return true;
@@ -67,7 +83,7 @@ bool StageSelectOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::
 // 切り抜き後の縦横比を保ち、中央の見出しを左上の案内と同じ高さに置きます。
 void StageSelectOverlay::Update(float clientWidth, float clientHeight)
 {
-	if (sprites_.size() != 3 || clientWidth <= 0.0f || clientHeight <= 0.0f) {
+	if (sprites_.size() != 7 || clientWidth <= 0.0f || clientHeight <= 0.0f) {
 		return;
 	}
 
@@ -95,6 +111,31 @@ void StageSelectOverlay::Update(float clientWidth, float clientHeight)
 	spaceSprite->SetPosition({ clientWidth * 0.5f, clientHeight * 0.86f });
 	spaceSprite->Update();
 
+	// P案内は右上、ルールは縦横比を保って中央へ重ねます。
+	const auto layout = RuleOverlayLayout::Calculate(clientWidth, clientHeight, kScreenMargin);
+	sprites_[3]->SetPosition({ layout.guidePosition.x - 8.0f, layout.guidePosition.y - 5.0f });
+	sprites_[3]->SetSize({ layout.guideSize.x + 16.0f, layout.guideSize.y + 10.0f });
+	sprites_[3]->SetColor({ 1.0f, 1.0f, 1.0f, 0.85f });
+	sprites_[4]->SetPosition(layout.guidePosition);
+	sprites_[4]->SetSize(layout.guideSize);
+	for (size_t index = 5; index < 7; ++index) {
+		sprites_[index]->SetPosition(layout.rulePosition);
+		sprites_[index]->SetSize(layout.ruleSize);
+		sprites_[index]->SetColor({ 1.0f, 1.0f, 1.0f, ruleVisible_ ? 1.0f : 0.0f });
+	}
+	for (size_t index = 3; index < 7; ++index) { sprites_[index]->Update(); }
+
+}
+
+// Pキーで表示状態を切り替え、Sceneの操作と表示を同じフレームにそろえます。
+void StageSelectOverlay::ToggleRule()
+{
+	ruleVisible_ = !ruleVisible_;
+	if (sprites_.size() != 7) { return; }
+	for (size_t index = 5; index < 7; ++index) {
+		sprites_[index]->SetColor({ 1.0f, 1.0f, 1.0f, ruleVisible_ ? 1.0f : 0.0f });
+		sprites_[index]->Update();
+	}
 }
 
 // Sceneの切替後に、案内SpriteのGPU資源を通常の所有関係で解放します。

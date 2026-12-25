@@ -3,6 +3,7 @@
 #include "Camera.h"
 #include "CarryableMirror.h"
 #include "DirectXCommon.h"
+#include "RuleOverlayLayout.h"
 #include "Sprite.h"
 #include "SpriteCommon.h"
 #include "TextureManager.h"
@@ -14,6 +15,9 @@ namespace
 {
 	constexpr const char* kTabTexture = "resources/font/tab.png";
 	constexpr const char* kPauseTexture = "resources/font/pause.png";
+	constexpr const char* kRuleGuideTexture = "resources/font/p.png";
+	constexpr const char* kRuleTexture = "resources/font/rule.png";
+	constexpr const char* kWhiteTexture = "resources/debug/white.png";
 	constexpr const char* kPauseOptionTextures[] = {
 		"resources/font/resume.png",
 		"resources/font/RetryStart.png",
@@ -31,9 +35,10 @@ namespace
 		"resources/Number/playerHP3.png",
 	};
 	constexpr float kScreenMargin = 24.0f;
-	constexpr float kHintIdleSeconds = 3.0f;
-	constexpr float kHintFadeSeconds = 0.8f;
 	constexpr float kHintMaximumAlpha = 0.40f;
+	constexpr float kHintFadeSeconds = 0.8f;
+	// 入力移動が止まってから、再びTab案内を表示するまでの時間です。
+	constexpr float kHintIdleDelaySeconds = 3.0f;
 }
 
 // 前方宣言したSpriteを、この実装ファイルで安全に生成します。
@@ -52,6 +57,9 @@ bool StagePauseOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::D
 	Engine::TextureManager* textureManager = Engine::TextureManager::GetInstance();
 	if (!textureManager->LoadTexture(kTabTexture) ||
 		!textureManager->LoadTexture(kPauseTexture) ||
+		!textureManager->LoadTexture(kRuleGuideTexture) ||
+		!textureManager->LoadTexture(kRuleTexture) ||
+		!textureManager->LoadTexture(kWhiteTexture) ||
 		!textureManager->LoadTexture(kPauseGuideTexture) ||
 		!textureManager->LoadTexture(kCheckpointRetryTexture) ||
 		!textureManager->LoadTexture(kFocusTexture) ||
@@ -129,6 +137,19 @@ bool StagePauseOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::D
 	pauseSprites_.push_back(std::move(pauseSprite));
 	for (auto& option : optionSprites) { pauseSprites_.push_back(std::move(option)); }
 	pauseSprites_.push_back(std::move(pauseGuide));
+	// 黒い画像をゲーム背景でも読めるよう、案内とルールにそれぞれ白い下地を用意します。
+	for (const char* texture : { kWhiteTexture, kRuleGuideTexture }) {
+		auto sprite = std::make_unique<Engine::Sprite>();
+		if (!sprite->Initialize(spriteCommon, texture)) { return false; }
+		ruleGuideSprites_.push_back(std::move(sprite));
+	}
+	ruleGuideSprites_[1]->SetTextureLeftTop({ 108.0f, 366.0f });
+	ruleGuideSprites_[1]->SetTextureSize({ 555.0f, 91.0f });
+	for (const char* texture : { kWhiteTexture, kRuleTexture }) {
+		auto sprite = std::make_unique<Engine::Sprite>();
+		if (!sprite->Initialize(spriteCommon, texture)) { return false; }
+		ruleSprites_.push_back(std::move(sprite));
+	}
 	pickupSprites_.push_back(std::move(pickupSprite));
 	noWarpSprites_.push_back(std::move(noWarpSprite));
 	hpSprites_.push_back(std::move(hpIcon));
@@ -137,7 +158,7 @@ bool StagePauseOverlay::Initialize(Engine::SpriteCommon* spriteCommon, Engine::D
 		return false;
 	}
 	Update(static_cast<float>(directXCommon->GetClientWidth()),
-		static_cast<float>(directXCommon->GetClientHeight()), 0.0f, false, false);
+		static_cast<float>(directXCommon->GetClientHeight()), 0.0f, false);
 	return true;
 }
 
@@ -161,7 +182,7 @@ void StagePauseOverlay::UpdatePickupPrompt(
 	if (!canPickUp && !mirror->IsAwayFromStart()) {
 		return;
 	}
-	const Vector3& center = canPickUp ? mirror->GetMirror().GetCenter() : mirror->GetStartPosition();
+	const Vector3 center = canPickUp ? mirror->GetMirror().GetCenter() : mirror->GetStartSurfaceCenter();
 	const Vector3 promptPosition{
 		center.x,
 		center.y + mirror->GetMirror().GetHeight() * 0.5f + 0.45f,
@@ -268,8 +289,8 @@ void StagePauseOverlay::UpdateNoWarpPrompt(const Engine::Camera* camera, const V
 	sprite->Update();
 	isNoWarpPromptVisible_ = true;
 }
-// Pause中でもTabを左上に残し、追加二枚だけを上中央と画面中央へ配置します。
-void StagePauseOverlay::Update(float clientWidth, float clientHeight, float deltaTime, bool inputActive, bool hintEnabled)
+// Pauseの受付状態に合わせてTab案内を更新し、停止画面の画像を配置します。
+void StagePauseOverlay::Update(float clientWidth, float clientHeight, float deltaTime, bool hintEnabled)
 {
 	if (tabSprites_.size() != 1 || pauseSprites_.size() != 5 || hpSprites_.size() != 2 ||
 		clientWidth <= 0.0f || clientHeight <= 0.0f) {
@@ -284,14 +305,27 @@ void StagePauseOverlay::Update(float clientWidth, float clientHeight, float delt
 		clientWidth * 0.26f,
 		clientHeight * 0.085f * tabTextureSize.x / tabTextureSize.y);
 	const float tabHeight = tabWidth * tabTextureSize.y / tabTextureSize.x;
-	// 操作を再開したフレームに消し、無操作中だけ短くフェードインさせます。
-	if (!hintEnabled || inputActive) {
-		idleTime_ = 0.0f;
-	} else {
-		idleTime_ = (std::min)(idleTime_ + (std::max)(deltaTime, 0.0f), kHintIdleSeconds + kHintFadeSeconds);
+	// 移動後は操作可能な状態で一定時間停止すると、再び案内を徐々に表示します。
+	const float elapsed = (std::max)(deltaTime, 0.0f);
+	float fadeDelta = elapsed;
+	if (!hintEnabled) {
+		tabHintElapsed_ = 0.0f;
+		tabHintIdleSeconds_ = 0.0f;
+		fadeDelta = 0.0f;
+	} else if (tabHintDismissed_) {
+		tabHintIdleSeconds_ += elapsed;
+		if (tabHintIdleSeconds_ >= kHintIdleDelaySeconds) {
+			fadeDelta = tabHintIdleSeconds_ - kHintIdleDelaySeconds;
+			tabHintDismissed_ = false;
+			tabHintIdleSeconds_ = 0.0f;
+		} else {
+			fadeDelta = 0.0f;
+		}
 	}
-	const float hintAlpha = kHintMaximumAlpha *
-		std::clamp((idleTime_ - kHintIdleSeconds) / kHintFadeSeconds, 0.0f, 1.0f);
+	if (hintEnabled && !tabHintDismissed_) {
+		tabHintElapsed_ = (std::min)(tabHintElapsed_ + fadeDelta, kHintFadeSeconds);
+	}
+	const float hintAlpha = kHintMaximumAlpha * tabHintElapsed_ / kHintFadeSeconds;
 	tabSprite->SetColor({ 1.0f, 1.0f, 1.0f, hintAlpha });
 	tabSprite->SetPosition({ (std::max)(0.0f, clientWidth - kScreenMargin - tabWidth), kScreenMargin });
 	tabSprite->SetSize({ tabWidth, tabHeight });
@@ -344,6 +378,20 @@ void StagePauseOverlay::Update(float clientWidth, float clientHeight, float delt
 	guide->SetPosition({ clientWidth * 0.79f - guideWidth * 0.5f, (clientHeight - guideHeight) * 0.5f });
 	guide->SetSize({ guideWidth, guideHeight });
 	guide->Update();
+
+	// P案内は右上、ルールは画面中央に縦横比を保って配置します。
+	if (ruleGuideSprites_.size() == 2 && ruleSprites_.size() == 2) {
+		const auto layout = RuleOverlayLayout::Calculate(clientWidth, clientHeight, kScreenMargin);
+		ruleGuideSprites_[0]->SetPosition({ layout.guidePosition.x - 8.0f, layout.guidePosition.y - 5.0f });
+		ruleGuideSprites_[0]->SetSize({ layout.guideSize.x + 16.0f, layout.guideSize.y + 10.0f });
+		ruleGuideSprites_[0]->SetColor({ 1.0f, 1.0f, 1.0f, 0.85f });
+		ruleGuideSprites_[1]->SetPosition(layout.guidePosition);
+		ruleGuideSprites_[1]->SetSize(layout.guideSize);
+		for (auto& sprite : ruleSprites_) { sprite->SetPosition(layout.rulePosition); sprite->SetSize(layout.ruleSize); sprite->Update(); }
+		ruleSprites_[0]->SetColor({ 1.0f, 1.0f, 1.0f, 1.0f });
+		ruleSprites_[0]->Update();
+		for (auto& sprite : ruleGuideSprites_) { sprite->Update(); }
+	}
 }
 
 // 選択を受けた同じフレームで明るさを更新し、操作と表示のずれを防ぎます。
@@ -392,12 +440,27 @@ bool StagePauseOverlay::SetRemainingHp(int remainingHp)
 	return true;
 }
 
+// 移動したフレームに案内を消して停止時間をやり直し、Tab操作は維持します。
+void StagePauseOverlay::DismissTabHint()
+{
+	tabHintDismissed_ = true;
+	tabHintElapsed_ = 0.0f;
+	tabHintIdleSeconds_ = 0.0f;
+	if (!tabSprites_.empty()) {
+		tabSprites_[0]->SetColor({ 1.0f, 1.0f, 1.0f, 0.0f });
+		tabSprites_[0]->Update();
+	}
+}
+
 // GPU完了を待つScene終了時に、常時・停止中・拾う時の案内をまとめて解放します。
 void StagePauseOverlay::Finalize()
 {
 	tabSprites_.clear();
 	hpSprites_.clear();
 	pauseSprites_.clear();
+	ruleGuideSprites_.clear();
+	ruleSprites_.clear();
+	ruleVisible_ = false;
 	pickupSprites_.clear();
 	focusSprites_.clear();
 	isFocusMarkerVisible_ = false;
@@ -407,7 +470,9 @@ void StagePauseOverlay::Finalize()
 	isPickupPromptVisible_ = false;
 	shownHp_ = -1;
 	shownCheckpointReached_ = false;
-	idleTime_ = 0.0f;
+	tabHintDismissed_ = false;
+	tabHintElapsed_ = 0.0f;
+	tabHintIdleSeconds_ = 0.0f;
 }
 
 // 描画側がTabだけを本編中にも重ねられるよう、常時案内を返します。

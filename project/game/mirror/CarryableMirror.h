@@ -62,6 +62,10 @@ public:
 	bool IsCarried() const { return isCarried_; }
 	// 注目解除は横持ちへの切替時にも必要です。
 	bool IsHorizontalHeld() const { return isCarried_ && isHorizontalHoldMode_; }
+	// 横持ちで置いた鏡は、傾いていても置く前の反射設定を保持します。
+	bool IsHorizontalReflectionMode() const { return IsHorizontalHeld() || (!isCarried_ && placedHorizontalMode_); }
+	// 持っている間はPlayerからの方向、置いた後は直前に記録した方向を返します。
+	bool GetHorizontalReflectionAim(const Vector3& playerPosition, Vector3& direction) const;
 	// 横持ちから縦へ戻すだけにし、この操作では構えません。
 	void ReturnToVerticalHold() { isHorizontalHoldMode_ = false; horizontalReturnActive_ = false; horizontalTilt_ = 0.0f; }
 	// 画面上のマウス位置から求めた縦鏡の角度を、安全な可動域へ収めます。
@@ -80,6 +84,8 @@ public:
 	// 鏡が置かれたまま初期位置から離れている時、呼び戻し案内に使います。
 	bool IsAwayFromStart() const;
 	bool HasBeenCarried() const { return hasBeenCarried_; }
+	// 復帰地点に縦置きした鏡面の中心を返し、案内表示をモデルの高さへ合わせます。
+	Vector3 GetStartSurfaceCenter() const { return { startPosition_.x - mirrorLocalCenter_.x, startPosition_.y + mirrorLocalCenter_.y, startPosition_.z - mirrorLocalCenter_.z }; }
 	const Vector3& GetStartPosition() const { return startPosition_; }
 	// Stage開始時の装備状態やEventから、鏡を持つ・置く状態へ明示的に切り替えます。
 	void SetCarried(bool isCarried);
@@ -101,6 +107,10 @@ private:
 	void ApplyTransform(const Vector3& position, float pitch, float yaw);
 
 	Engine::Object3d object_;
+	// モデルの水色部分を鏡面として見せ、位置と回転は機能面へ追従させます。
+	Engine::Object3d frameObject_;
+	// Blender原点から水色の反射面までの位置です。
+	Vector3 mirrorLocalCenter_{};
 	Mirror mirror_;
 	// 持つ・置くのどちらでも、Object3dのTransformに追従するOBB Colliderです。
 	ObbCollider collider_{};
@@ -130,6 +140,9 @@ private:
 	float maxAimPitch_ = 0.70f;
 	// 右クリックで寝かせて持つ状態です。左クリック中は通常のガード状態へ戻ります。
 	bool isHorizontalHoldMode_ = false;
+	// 横持ちで置いた時の反射補助と送り先は、鏡ごとに復帰まで保持します。
+	bool placedHorizontalMode_ = false;
+	Vector3 horizontalReflectionAim_{};
 	// 移動開始で復帰を始め、止まっても初期位置まで補間を続けます。
 	bool horizontalReturnActive_ = false;
 	// trueなら鏡面の表側を上へ、falseなら下へ向けます。
@@ -139,12 +152,15 @@ private:
 	float horizontalTilt_ = 0.0f;
 	// 横持ちへ切り替えた時の初期角度です。0なら水平です。
 	float horizontalInitialTilt_ = 0.0f;
-	float horizontalTiltMouseSensitivity_ = 0.005f;
-	float maxHorizontalTilt_ = 1.30f;
-	// 右クリックを短く離した時だけ、上向き・下向きの切替として扱います。
+	// 横持ちは少ないMouse移動でも大きく上下へ振れるようにします。
+	float horizontalTiltMouseSensitivity_ = 0.007f;
+	float maxHorizontalTilt_ = 1.48f;
+	// 横持ちからの短い右クリックだけ、上向き・下向きの切替として扱います。
 	float rightMouseHoldTime_ = 0.0f;
 	float rightMouseClickThreshold_ = 0.22f;
 	bool wasRightMouseHeld_ = false;
+	// 縦からの持ち替えを、横持ちの表裏切替と区別します。
+	bool rightPressStartedHorizontal_ = false;
 	// 短時間でもMouseを動かした時は、表裏の切替ではなく照準操作として扱います。
 	float rightMouseMovement_ = 0.0f;
 	bool isActive_ = true;

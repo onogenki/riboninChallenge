@@ -329,10 +329,7 @@ bool TitleScene::InitializeSkyBoxAndEditorResources()
 	if (!skyBox_) {
 		return false;
 	}
-	// Releaseには編集UIがないため、素材棚の走査・サムネイル読込を行いません。
-#ifdef USE_IMGUI
-	titleEditor_.ScanResourceShelf();
-#endif
+	// 編集用の素材棚はTitleEditorが初めて使われる時に準備します。
 	return true;
 }
 

@@ -100,7 +100,7 @@ private:
 
 	// Tabで停止し、停止中のBackspace・その他のキーを一か所で判定します。
 	bool UpdatePauseState();
-	// 開始・死亡・Goal演出と復帰直後はPauseの開始を拒否します。
+	// 開始・死亡・Goal演出中はPauseの開始を拒否します。
 	bool CanEnterPause() const;
 	// 入力案内や描画が通常プレイ中だけ必要かを、現在の状態へ問い合わせます。
 	bool IsPausePlaying() const;

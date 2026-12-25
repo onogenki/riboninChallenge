@@ -24,7 +24,7 @@ public:
 	Object3dCommon(const Object3dCommon&) = delete;
 	Object3dCommon& operator=(const Object3dCommon&) = delete;
 
-	// @brief 通常・骨付き・鏡・SkyBox用Pipelineを生成し、後続の描画で共用します。
+	// @brief 通常・骨付き・鏡・SkyBox用Pipelineを生成し、同じDeviceでは再利用します。
 	// @param dxCommon 初期化済みのDirectX操作窓口です。このクラスは所有しません。
 	// nullやDevice未準備、Pipeline生成失敗では例外を投げ、未完成の設定で描画を始めません。
 	void Initialize(Engine::DirectXCommon* dxCommon);
@@ -80,6 +80,8 @@ private:
 	~Object3dCommon() = default;
 
 	Engine::DirectXCommon* dxCommon_ = nullptr;
+	ID3D12Device* initializedDevice_ = nullptr;
+	bool pipelinesReady_ = false;
 
 	Engine::Camera* defaultCamera_ = nullptr;
 

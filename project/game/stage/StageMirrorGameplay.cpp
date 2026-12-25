@@ -51,7 +51,7 @@ void Stage::UpdateMirrorGameplay()
 		carryableMirror_->ReturnToVerticalHold();
 		waitForVerticalGuardRelease_ = true;
 	}
-	// 左クリックは縦向きの盾、右クリックの短押しは水平Mirrorの表裏切替に使用します。
+	// 左クリックは縦向きの盾、右クリックは押した瞬間から水平Mirrorを操作します。
 	const bool isMirrorAiming =
 		isMouseOverGameView &&
 		carryableMirror_->IsCarried() && !waitForVerticalGuardRelease_ &&
@@ -476,11 +476,26 @@ std::vector<LaserSegment> Stage::ReflectHazardLightSegments(
 		reflectedLight.SetOrigin(sourceSegment.start);
 		reflectedLight.SetDirection(direction);
 		reflectedLight.SetMaxDistance(distance);
+		// Stage1の開始位置から最初の中間地点付近まで届く距離に抑え、壁では途中で止めます。
+		constexpr float kReflectedRange = 13.0f;
+		reflectedLight.SetReflectedMaxDistance(kReflectedRange);
 		reflectedLight.SetMaxReflectionCount(3);
-		// 手持ちの横鏡だけ、反射光の水平向きをPlayerから鏡へ向かう方向へ補助します。
-		if (player_ && carryableMirror_ && carryableMirror_->IsHorizontalHeld()) {
-			const Vector3 fromPlayer = Subtract(carryableMirror_->GetMirror().GetCenter(), player_->GetPosition());
-			reflectedLight.SetHorizontalMirrorAim(&carryableMirror_->GetMirror(), fromPlayer);
+		// 各横鏡は持っている時も置いた後も、鏡自身が保存した送り先を使います。
+		bool hasHorizontalAim = false;
+		const auto addHorizontalAim = [&](const CarryableMirror* mirror) {
+			Vector3 direction{};
+			if (mirror && player_ && mirror->GetHorizontalReflectionAim(player_->GetPosition(), direction)) {
+				reflectedLight.AddHorizontalMirrorAim(&mirror->GetMirror(), direction);
+				hasHorizontalAim = true;
+			}
+		};
+		addHorizontalAim(carryableMirror_.get());
+		for (const auto& mirror : additionalCarryableMirrors_) { addHorizontalAim(mirror.get()); }
+		// 存在するSwitchだけを対象にし、置く前後で同じ照準補助を使います。
+		if (hasHorizontalAim && GetPuzzleMirror() && chargeSwitch_ && doorSwitch_ && lightDoor_) {
+			const auto& settings = lightPuzzle_.GetSettings();
+			reflectedLight.SetAimAssistTargets({ { settings.chargeSwitchPosition, settings.chargeSwitchRadius },
+				{ settings.doorSwitchPosition, settings.doorSwitchRadius } });
 		}
 		// 危険Lightも、反射先を求める前に床・壁・Doorで遮られます。
 		reflectedLight.Update(mirrors, collisionWorld_.GetLightBlockingObbs(), 0.06f);
@@ -495,16 +510,31 @@ std::vector<LaserSegment> Stage::ReflectHazardLightSegments(
 			const Mirror* hitMirror = mirrors[segment.mirrorIndex];
 			if (carryableMirror_ && carryableMirror_->IsActive() && hitMirror == &carryableMirror_->GetMirror()) {
 				segment.impactMirrorSlot = 0;
-				segment.horizontalMirrorImpact = carryableMirror_->IsHorizontalHeld() || carryableMirror_->IsPlacedHorizontally();
+				segment.horizontalMirrorImpact = carryableMirror_->IsHorizontalReflectionMode() || carryableMirror_->IsPlacedHorizontally();
 				continue;
 			}
 			for (size_t index = 0; index < additionalCarryableMirrors_.size(); ++index) {
 				const auto& mirror = additionalCarryableMirrors_[index];
 				if (mirror && mirror->IsActive() && hitMirror == &mirror->GetMirror()) {
 					segment.impactMirrorSlot = static_cast<int>(index) + 1;
-					segment.horizontalMirrorImpact = mirror->IsHorizontalHeld() || mirror->IsPlacedHorizontally();
+					segment.horizontalMirrorImpact = mirror->IsHorizontalReflectionMode() || mirror->IsPlacedHorizontally();
 					break;
 				}
+			}
+		}
+		// 横向き携帯鏡から先の光だけ、濃い接触跡として描画に渡します。
+		bool horizontalReflection = false;
+		bool heldMirrorReflection = false;
+		for (LaserSegment& segment : segments) {
+			segment.horizontalReflection = horizontalReflection;
+			segment.heldMirrorReflection = heldMirrorReflection;
+			if (!segment.hitMirror) { continue; }
+			horizontalReflection = segment.horizontalMirrorImpact;
+			heldMirrorReflection = segment.impactMirrorSlot == 0 && carryableMirror_ && carryableMirror_->IsCarried();
+			if (segment.impactMirrorSlot > 0) {
+				const size_t index = static_cast<size_t>(segment.impactMirrorSlot - 1);
+				heldMirrorReflection = index < additionalCarryableMirrors_.size() &&
+					additionalCarryableMirrors_[index] && additionalCarryableMirrors_[index]->IsCarried();
 			}
 		}
 		reflectedSegments.insert(reflectedSegments.end(), segments.begin(), segments.end());

@@ -9,6 +9,7 @@
 #include "EnemyManager.h"
 #include "FixedMirror.h"
 #include "Laser.h"
+#include "LaserRenderer.h"
 #include "Object3d.h"
 #include "Object3dFactory.h"
 #include "Object3dRenderContext.h"
@@ -171,28 +172,46 @@ namespace
 			return false;
 		}
 		if (!settle()) { return false; }
+		// 構えていない所持中は通常速度を保ち、向きも自由に変わります。
+		player.SetMirrorCarried(true);
+		player.UpdateWithControl(0.1f, solids, cameraForward, move);
+		const bool carryMove = std::abs(player.GetPosition().x - 0.4f) < 0.001f &&
+			std::abs(player.GetFacingYaw() - 1.57079633f) < 0.001f;
+		if (!settle()) { return false; }
+		// 正面移動も通常速度のままで、所持だけでジャンプ力は変えません。
+		player.SetMirrorCarried(true);
+		Player::ControlInput carryForward{};
+		carryForward.forward = 1.0f;
+		player.UpdateWithControl(0.1f, solids, cameraForward, carryForward);
+		const bool carryForwardMove = std::abs(player.GetPosition().z - 0.448f) < 0.001f;
+		Player::ControlInput carryJumpInput{};
+		carryJumpInput.jumpPressed = true;
+		player.UpdateWithControl(0.05f, solids, cameraForward, carryJumpInput);
+		const bool carryJump = !player.IsGrounded() && std::abs(player.GetVelocity().y - 6.1f) < 0.001f;
+		if (!settle()) { return false; }
+		player.SetMirrorCarried(true);
 		player.SetMirrorGuardMode(true);
 		player.UpdateWithControl(0.1f, solids, cameraForward, move);
-		const bool guardMove = std::abs(player.GetPosition().x - 0.22f) < 0.001f &&
+		const bool guardMove = std::abs(player.GetPosition().x - 0.32f) < 0.001f &&
 			std::abs(player.GetFacingYaw()) < 0.001f;
 		Player::ControlInput jump{};
 		jump.jumpPressed = true;
 		player.UpdateWithControl(0.05f, solids, cameraForward, jump);
 		const float guardJumpVelocity = player.GetVelocity().y;
-		const bool guardJump = !player.IsGrounded() && std::abs(guardJumpVelocity - 4.0f) < 0.001f;
+		const bool guardJump = !player.IsGrounded() && std::abs(guardJumpVelocity - 6.1f) < 0.001f;
 		// 空中でも構え中は減速と向き固定を維持し、ジャンプを連続発動しません。
 		const float guardAirStartX = player.GetPosition().x;
 		Player::ControlInput airMove = move;
 		airMove.jumpPressed = true;
 		player.UpdateWithControl(0.05f, solids, cameraForward, airMove);
-		const bool guardAirMove = std::abs(player.GetPosition().x - guardAirStartX - 0.11f) < 0.001f &&
+		const bool guardAirMove = std::abs(player.GetPosition().x - guardAirStartX - 0.16f) < 0.001f &&
 			std::abs(player.GetFacingYaw()) < 0.001f;
 		const bool noDoubleJump = player.GetVelocity().y < guardJumpVelocity;
-		// 空中で構えを解除すると通常速度と方向転換が戻ります。
+		// 空中で構えを解除したら、鏡を持っていても通常速度へ戻します。
 		player.SetMirrorGuardMode(false);
 		const float normalAirStartX = player.GetPosition().x;
 		player.UpdateWithControl(0.05f, solids, cameraForward, move);
-		const bool normalAirMove = std::abs(player.GetPosition().x - normalAirStartX - 0.2f) < 0.001f &&
+		const bool normalAirMove = std::abs(player.GetPosition().x - normalAirStartX - 0.20f) < 0.001f &&
 			std::abs(player.GetFacingYaw() - 1.57079633f) < 0.001f;
 		if (!settle()) {
 			return false;
@@ -214,7 +233,7 @@ namespace
 		player.UpdateWithControl(0.016f, solids, cameraForward, diagonal);
 		player.UpdateWithControl(0.12f, solids, cameraForward, forward);
 		const bool continuedForwardTurns = std::abs(player.GetFacingYaw()) < 0.001f;
-		return normalMove && guardMove && guardJump && guardAirMove && noDoubleJump && normalAirMove && normalJump &&
+		return normalMove && carryMove && carryForwardMove && carryJump && guardMove && guardJump && guardAirMove && noDoubleJump && normalAirMove && normalJump &&
 			diagonalStop && continuedForwardTurns;
 	}
 
@@ -705,7 +724,7 @@ namespace
 		return !death.BeginIfFallen(player, warning) && death.GetDeathCount() == 1;
 	}
 
-	// 描画前の実SpriteでHP切替と案内の待機・フェード・操作時消去を確認します。
+	// 描画前の実SpriteでHP切替とポーズ可能時だけの案内表示を確認します。
 	bool CheckHpAndHint(StagePauseOverlay& overlay)
 	{
 		if (overlay.GetHpSprites().size() != 2 || overlay.GetTabSprites().size() != 1) {
@@ -722,14 +741,32 @@ namespace
 		overlay.SetPauseSelection(1);
 		ok = ok && pause[2]->GetColor().x == 1.0f && pause[1]->GetColor().x == 0.40f && pause[3]->GetColor().x == 0.40f;
 		overlay.SetPauseSelection(0);
-		overlay.Update(1280.0f, 720.0f, 2.9f, false, true);
+		overlay.Update(1280.0f, 720.0f, 0.0f, false);
 		const auto& tab = overlay.GetTabSprites().front();
-		ok = ok && tab->GetColor().w == 0.0f && tab->GetPosition().x > 640.0f;
-		overlay.Update(1280.0f, 720.0f, 0.5f, false, true);
-		ok = ok && tab->GetColor().w > 0.0f && tab->GetColor().w < 0.40f;
-		overlay.Update(1280.0f, 720.0f, 0.0f, true, true);
 		ok = ok && tab->GetColor().w == 0.0f;
-		overlay.Update(1280.0f, 720.0f, 5.0f, false, false);
+		overlay.Update(1280.0f, 720.0f, 0.4f, true);
+		ok = ok && tab->GetColor().w > 0.0f && tab->GetColor().w < 0.40f;
+		overlay.Update(1280.0f, 720.0f, 0.4f, true);
+		ok = ok && std::abs(tab->GetColor().w - 0.40f) < 0.001f && tab->GetPosition().x > 640.0f;
+		overlay.DismissTabHint();
+		ok = ok && tab->GetColor().w == 0.0f;
+		// 移動を繰り返すと待ち時間が戻り、停止後だけゆっくり再表示します。
+		overlay.Update(1280.0f, 720.0f, 2.0f, true);
+		ok = ok && tab->GetColor().w == 0.0f;
+		overlay.DismissTabHint();
+		overlay.Update(1280.0f, 720.0f, 2.5f, true);
+		ok = ok && tab->GetColor().w == 0.0f;
+		overlay.Update(1280.0f, 720.0f, 0.5f, true);
+		ok = ok && tab->GetColor().w == 0.0f;
+		overlay.Update(1280.0f, 720.0f, 0.4f, true);
+		ok = ok && tab->GetColor().w > 0.0f && tab->GetColor().w < 0.40f;
+		overlay.Update(1280.0f, 720.0f, 0.4f, true);
+		ok = ok && std::abs(tab->GetColor().w - 0.40f) < 0.001f;
+		// 死亡や開始演出などPauseできない間は案内も待ち時間も進めません。
+		overlay.DismissTabHint();
+		overlay.Update(1280.0f, 720.0f, 10.0f, false);
+		ok = ok && tab->GetColor().w == 0.0f;
+		overlay.Update(1280.0f, 720.0f, 2.0f, true);
 		return ok && tab->GetColor().w == 0.0f;
 	}
 
@@ -1319,19 +1356,19 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	carryableMirror_->Update(1.0f, mirrorPosition, 0.0f, false, true);
 	const Vector3 guardCenter = carryableMirror_->GetMirror().GetCenter();
 	const Vector3 guardNormal = carryableMirror_->GetMirror().GetNormal();
-	const bool guardAligned = guardCenter.x > mirrorPosition.x + 0.3f &&
+	const bool guardAligned = guardCenter.x > mirrorPosition.x &&
 		guardCenter.y > mirrorPosition.y + carryableMirror_->GetHoldSettings().verticalHeight + 0.3f &&
 		guardNormal.x > 0.3f && guardNormal.y > 0.3f &&
-		Length(Subtract(guardCenter, carryableMirror_->GetObject().GetTranslate())) < 0.001f &&
+		// 反射面とColliderはBlenderの鏡面中心で一致させます。
 		Length(Subtract(guardCenter, carryableMirror_->GetObb().center)) < 0.001f;
-	const Vector3 guardOffset = Subtract(guardCenter, mirrorPosition);
+	const Vector3 guardOffset = Subtract(carryableMirror_->GetObject().GetTranslate(), mirrorPosition);
 	const float guardDistance = std::sqrt(guardOffset.x * guardOffset.x + guardOffset.z * guardOffset.z);
 	// 構え解除後は停止中の姿勢を保ち、移動開始後に通常の距離と正面へ戻します。
 	carryableMirror_->Update(2.0f, mirrorPosition, 0.0f, false);
 	const bool guardPoseHeld = Length(Subtract(carryableMirror_->GetMirror().GetCenter(), guardCenter)) < 0.01f &&
 		Length(Subtract(carryableMirror_->GetMirror().GetNormal(), guardNormal)) < 0.01f;
 	carryableMirror_->Update(2.0f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f, true);
-	const Vector3 releasedCenter = carryableMirror_->GetMirror().GetCenter();
+	const Vector3 releasedCenter = carryableMirror_->GetObject().GetTranslate();
 	const Vector3 releasedNormal = carryableMirror_->GetMirror().GetNormal();
 	gameplaySmokeVerticalGuardMirror_ = guardAligned && guardPoseHeld && guardDistance < 1.5f &&
 		std::abs(releasedCenter.x - mirrorPosition.x) < 0.02f &&
@@ -1355,12 +1392,9 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	const bool isHorizontalMirrorFacingUp = carryableMirror_->GetMirror().GetNormal().y > 0.90f;
 	// 初期角度は表裏とも水平なことを確認します。
 	const Vector3 initialUpNormal = carryableMirror_->GetMirror().GetNormal();
+	const Vector3 initialUpCenter = carryableMirror_->GetMirror().GetCenter();
 	const bool initialUpSlope = std::abs(initialUpNormal.z) < 0.01f;
-	const Vector3 horizontalMirrorOffset{
-		carryableMirror_->GetMirror().GetCenter().x - mirrorPosition.x,
-		carryableMirror_->GetMirror().GetCenter().y - mirrorPosition.y,
-		carryableMirror_->GetMirror().GetCenter().z - mirrorPosition.z,
-	};
+	const Vector3 horizontalMirrorOffset = Subtract(carryableMirror_->GetObject().GetTranslate(), mirrorPosition);
 	const bool isHorizontalMirrorFurtherForward =
 		std::sqrt(horizontalMirrorOffset.x * horizontalMirrorOffset.x +
 			horizontalMirrorOffset.z * horizontalMirrorOffset.z) > 2.50f;
@@ -1368,6 +1402,8 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	carryableMirror_->Update(0.05f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
 	const bool isHorizontalMirrorFacingDown = carryableMirror_->GetMirror().GetNormal().y < -0.90f;
 	const Vector3 initialDownNormal = carryableMirror_->GetMirror().GetNormal();
+	// 表裏を反転しても鏡面中心が同じ位置にあることを確認します。
+	const bool sameCenterBothSides = Length(Subtract(carryableMirror_->GetMirror().GetCenter(), initialUpCenter)) < 0.01f;
 	const bool initialDownSlope = std::abs(initialDownNormal.z) < 0.01f;
 	// 下向きの水平Mirrorを前方へ傾けると、真下からのLaserがPlayer正面へ進むことを確認します。
 	carryableMirror_->Update(0.50f, mirrorPosition, 0.0f, false, false, 0.0f, true, 100.0f);
@@ -1393,9 +1429,44 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	const Vector3 horizontalDropPosition = carryableMirror_->GetMirror().GetCenter();
 	const Vector3 horizontalDropNormal = carryableMirror_->GetMirror().GetNormal();
 	const Vector3 horizontalDropRotation = carryableMirror_->GetObject().GetRotate();
-	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, true);
+	// 表・裏それぞれ同じ光を当て、置く前後の反射と遮蔽を比較します。
+	const auto reflectionDirection = [&](float side, const Vector3& playerPosition, Vector3& result) {
+		Vector3 aim{};
+		if (!carryableMirror_->GetHorizontalReflectionAim(playerPosition, aim)) { return false; }
+		Laser probe;
+		probe.SetOrigin(Add(horizontalDropPosition, Multiply(3.0f * side, horizontalDropNormal)));
+		probe.SetDirection(Multiply(-side, horizontalDropNormal));
+		probe.SetMaxDistance(8.0f);
+		probe.SetMaxReflectionCount(1);
+		probe.SetHorizontalMirrorAim(&carryableMirror_->GetMirror(), aim);
+		probe.Update({ &carryableMirror_->GetMirror() });
+		const auto& path = probe.GetSegments();
+		if (path.size() < 2 || !path.front().hitMirror) { return false; }
+		result = Normalize(Subtract(path[1].end, path[1].start));
+		return true;
+	};
+	Vector3 heldFront{}, heldBack{}, placedFront{}, placedBack{};
+	const Vector3 actualPlayerPosition = player_->GetPosition();
+	// 表は反射し、裏は置く前も光を止めます。
+	const bool bothHeld = reflectionDirection(1.0f, actualPlayerPosition, heldFront) &&
+		!reflectionDirection(-1.0f, actualPlayerPosition, heldBack);
+	// Stageが使う遮蔽・照準補助を含め、持っている状態の経路を記録します。
+	const LaserSegment stageSource{ Add(horizontalDropPosition, Multiply(0.25f, horizontalDropNormal)),
+		Subtract(horizontalDropPosition, Multiply(2.0f, horizontalDropNormal)), false, 0 };
+	const auto heldStagePath = context.reflectHazardSegments ? context.reflectHazardSegments({ stageSource }) : std::vector<LaserSegment>{};
+	carryableMirror_->Update(0.01f, actualPlayerPosition, 0.0f, true);
+	// Playerが離れた後も、置いた瞬間の表面の反射先と裏面の遮蔽を保ちます。
+	const bool bothPlaced = reflectionDirection(1.0f, Add(actualPlayerPosition, Vector3{ 8.0f, 0.0f, -4.0f }), placedFront) &&
+		!reflectionDirection(-1.0f, Add(actualPlayerPosition, Vector3{ 8.0f, 0.0f, -4.0f }), placedBack);
+	const auto placedStagePath = context.reflectHazardSegments ? context.reflectHazardSegments({ stageSource }) : std::vector<LaserSegment>{};
+	const bool stageDirectionPreserved = heldStagePath.size() >= 2 && placedStagePath.size() >= 2 &&
+		heldStagePath[0].hitMirror && placedStagePath[0].hitMirror &&
+		Length(Subtract(Normalize(Subtract(heldStagePath[1].end, heldStagePath[1].start)),
+			Normalize(Subtract(placedStagePath[1].end, placedStagePath[1].start)))) < 0.001f;
+	const bool directionPreserved = bothHeld && bothPlaced && stageDirectionPreserved &&
+		Length(Subtract(heldFront, placedFront)) < 0.001f;
 	gameplaySmokeDroppedHorizontalMirrorPreserved_ =
-		!carryableMirror_->IsCarried() &&
+		directionPreserved && !carryableMirror_->IsCarried() &&
 		Length(Subtract(carryableMirror_->GetMirror().GetNormal(), horizontalDropNormal)) < 0.001f &&
 		Length(Subtract(carryableMirror_->GetObject().GetRotate(), horizontalDropRotation)) < 0.001f &&
 		carryableMirror_->IsPlacedHorizontally() &&
@@ -1416,12 +1487,19 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	carryableMirror_->Update(0.01f, horizontalDropPosition, 0.0f, true);
 	// 左クリックと同じ操作で、水平状態から通常の縦向きMirrorへ戻します。
 	carryableMirror_->Update(1.0f, mirrorPosition, 0.0f, false, true, 0.0f);
-	// 長押しは鏡を反転させず、構えるための操作だけとして扱います。
+	// 縦持ちから右を押した瞬間に横持ちとなり、長押し中も離した後も維持します。
+	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, false, false, 0.0f, true, 0.0f);
+	const bool horizontalOnPress = carryableMirror_->IsHorizontalHeld();
 	carryableMirror_->Update(0.30f, mirrorPosition, 0.0f, false, false, 0.0f, true, 0.0f);
+	const bool horizontalWhileHeld = carryableMirror_->IsHorizontalHeld();
 	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
-	const bool doesLongRightMouseHoldKeepVertical =
+	const bool doesLongRightMouseHoldKeepHorizontal = horizontalOnPress && horizontalWhileHeld &&
+		std::abs(carryableMirror_->GetMirror().GetNormal().y) > 0.99f;
+	// 横持ちから左を押し続けても、縦持ちへ戻ったまま操作できます。
+	carryableMirror_->Update(0.30f, mirrorPosition, 0.0f, false, true, 0.0f);
+	const bool leftHoldKeepsVertical = !carryableMirror_->IsHorizontalHeld() &&
 		std::abs(carryableMirror_->GetMirror().GetNormal().y) < 0.01f;
-	// 横持ちは両面から反射でき、短いMouse操作を離しても角度が戻りません。
+	// 横持ちは水色の表面で反射し、短いMouse操作を離しても角度が戻りません。
 	carryableMirror_->SetCarried(true);
 	carryableMirror_->Update(0.05f, mirrorPosition, 0.0f, false, false, 0.0f, true, 0.0f);
 	carryableMirror_->Update(0.05f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
@@ -1435,12 +1513,15 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	stageSlowProbe.slowAmount = 0.4f;
 	const auto stageSlowSegments = context.reflectHazardSegments ?
 		context.reflectHazardSegments({ stageSlowProbe }) : std::vector<LaserSegment>{};
-	const bool stageSlowContact = !stageSlowSegments.empty() && stageSlowSegments.front().horizontalMirrorImpact &&
+	const bool stageSlowContact = stageSlowSegments.size() >= 2 && stageSlowSegments[1].horizontalReflection &&
+		stageSlowSegments[1].heldMirrorReflection &&
+		Length(Subtract(stageSlowSegments[1].end, stageSlowSegments[1].start)) <= 30.01f &&
+		stageSlowSegments.front().horizontalMirrorImpact &&
 		stageSlowSegments.front().impactMirrorSlot == 0 && stageSlowSegments.front().sourceIndex == 1 &&
 		std::abs(stageSlowSegments.front().slowAmount - 0.4f) < 0.001f;
 	const auto fromFront = horizontalMirror.IntersectRay(Add(horizontalCenter, Multiply(2.0f, horizontalNormal)), Multiply(-1.0f, horizontalNormal), 4.0f);
 	const auto fromBack = horizontalMirror.IntersectRay(Subtract(horizontalCenter, Multiply(2.0f, horizontalNormal)), horizontalNormal, 4.0f);
-	// 実際のLaserでも両面から反射後の二本目の線分が作られるか確認します。
+	// 実際のLaserで表面は反射し、裏面は反射せず止まるか確認します。
 	const auto createsReflectedPath = [&](float side) {
 		Laser probe;
 		probe.SetOrigin(Add(horizontalCenter, Multiply(2.0f * side, horizontalNormal)));
@@ -1452,8 +1533,9 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 		return segments.size() == 2 && segments.front().hitMirror &&
 			Dot(Subtract(segments[1].end, segments[1].start), Multiply(side, horizontalNormal)) > 0.5f;
 	};
-	const bool reflectsBothSides = fromFront.isHit && fromFront.canReflect && fromBack.isHit && fromBack.canReflect &&
-		createsReflectedPath(1.0f) && createsReflectedPath(-1.0f);
+	// 横持ちでも水色の表面だけで反射し、裏面への光は遮ります。
+	const bool reflectsFrontOnly = fromFront.isHit && fromFront.canReflect && fromBack.isHit && !fromBack.canReflect &&
+		createsReflectedPath(1.0f) && !createsReflectedPath(-1.0f);
 	// 上から来た光を、水平時は上へ、大きく傾けた時は下方向にも返せます。
 	const bool pointsUp = horizontalMirror.ReflectDirection({ 0.0f, -1.0f, 0.0f }).y > 0.9f;
 	// 水平な初期姿勢でも、真上から来たLaserをPlayerの前方へ少し返します。
@@ -1482,6 +1564,160 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	const bool assistedForward = assistedSegments.size() == 2 && assistedSegments.front().hitMirror &&
 		std::abs(assistedDirection.x) < 0.001f && assistedDirection.z > 0.1f &&
 		std::abs(assistedDirection.y - expectedDirection.y) < 0.001f;
+	// 実際に横鏡で反射した光も、近くの対象へ補助されて接触判定に届きます。
+	const Sphere reflectedTarget{ Add(Add(horizontalCenter, Multiply(6.0f, assistedDirection)), Vector3{ 0.32f, 0.0f, 0.0f }), 0.16f };
+	const bool missedBeforeAssist = !Laser::IsAnySegmentHitSphere(assistedSegments, reflectedTarget, 0.0f);
+	assistedProbe.SetAimAssistTargets({ reflectedTarget });
+	assistedProbe.Update({ &horizontalMirror });
+	const auto& aimedSegments = assistedProbe.GetSegments();
+	const bool reflectedTargetHit = missedBeforeAssist && aimedSegments.size() == 2 &&
+		Laser::IsAnySegmentHitSphere(aimedSegments, reflectedTarget, 0.0f) && aimedSegments[1].hasSurfaceImpact;
+	// 対象の近くだけへ寄せ、遮蔽物やPlayer側の対象は選ばないことを確かめます。
+	const Vector3 testOrigin{};
+	const Vector3 testDirection{ 0.0f, 0.0f, 1.0f };
+	const Sphere testTarget{ { 0.60f, 0.0f, 8.0f }, 0.30f };
+	const Vector3 targetDirection = Normalize(testTarget.center);
+	const Vector3 corrected = Laser::AssistReflectedDirection(testOrigin, testDirection, { testTarget }, {}, 15.0f, testDirection);
+	const OBB blockingWall = Collision::MakeOBB({ { 1.0f, 1.0f, 1.0f }, {}, { 0.0f, 0.0f, 4.0f } }, { 2.0f, 2.0f, 0.2f });
+	const Vector3 blocked = Laser::AssistReflectedDirection(testOrigin, testDirection, { testTarget }, { blockingWall }, 15.0f, testDirection);
+	const Vector3 behind = Laser::AssistReflectedDirection(testOrigin, testDirection, { { { 0.0f, 0.0f, -8.0f }, 0.3f } }, {}, 15.0f, testDirection);
+	const bool aimAssistWorks = Dot(corrected, targetDirection) > Dot(testDirection, targetDirection) &&
+		!Collision::SegmentSphere(testOrigin, Multiply(15.0f, testDirection), testTarget, 0.0f).isHit &&
+		Collision::SegmentSphere(testOrigin, Multiply(15.0f, corrected), testTarget, 0.0f).isHit &&
+		Length(Subtract(blocked, testDirection)) < 0.0001f && Length(Subtract(behind, testDirection)) < 0.0001f;
+	// 二枚の横鏡が別々の送り先を保持し、一方の設定が他方を上書きしないことを確認します。
+	Mirror firstAimMirror({ -5.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, 2.0f, 2.0f);
+	Mirror secondAimMirror({ 5.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, 2.0f, 2.0f);
+	const auto pointsToAssignedDirection = [&](const Mirror& target, const Vector3& expected) {
+		Laser probe;
+		probe.SetOrigin(Add(target.GetCenter(), Vector3{ 0.0f, 2.0f, 0.0f }));
+		probe.SetDirection({ 0.0f, -1.0f, 0.0f });
+		probe.SetMaxDistance(6.0f);
+		probe.SetMaxReflectionCount(1);
+		probe.AddHorizontalMirrorAim(&firstAimMirror, { 0.0f, 0.0f, 1.0f });
+		probe.AddHorizontalMirrorAim(&secondAimMirror, { 1.0f, 0.0f, 0.0f });
+		probe.Update({ &firstAimMirror, &secondAimMirror });
+		const auto& path = probe.GetSegments();
+		return path.size() >= 2 && path.front().hitMirror &&
+			Dot(Normalize(Subtract(path[1].end, path[1].start)), expected) > 0.29f;
+	};
+	const bool separateMirrorDirections = pointsToAssignedDirection(firstAimMirror, { 0.0f, 0.0f, 1.0f }) &&
+		pointsToAssignedDirection(secondAimMirror, { 1.0f, 0.0f, 0.0f });
+	// 傾いた四角い鏡の角はモデルの軸で判定し、外側は反射させません。
+	Mirror rotatedSurface({}, { 0.0f, 1.0f, 0.0f }, 4.0f, 4.0f);
+	const Vector3 surfaceRight = Normalize(Vector3{ 1.0f, 0.0f, 1.0f });
+	const Vector3 surfaceUp = Normalize(Vector3{ 1.0f, 0.0f, -1.0f });
+	rotatedSurface.SetSurfaceAxes(surfaceRight, surfaceUp);
+	const Vector3 insideCorner = Add(Multiply(1.9f, surfaceRight), Multiply(1.9f, surfaceUp));
+	const Vector3 outsideEdge = Multiply(2.1f, surfaceRight);
+	const bool rotatedSurfaceBounds =
+		rotatedSurface.IntersectRay(Add(insideCorner, Vector3{ 0.0f, 2.0f, 0.0f }), { 0.0f, -1.0f, 0.0f }, 4.0f).isHit &&
+		!rotatedSurface.IntersectRay(Add(outsideEdge, Vector3{ 0.0f, 2.0f, 0.0f }), { 0.0f, -1.0f, 0.0f }, 4.0f).isHit;
+	// 床の向きと範囲を守って反射方向だけを投影し、床下・縦方向には案内を出しません。
+	const OBB guideFloor = Collision::MakeOBB({ { 1.0f, 1.0f, 1.0f }, {}, {} }, { 10.0f, 0.5f, 5.0f });
+	LaserSegment guideProbe{ { 0.0f, 2.0f, 0.0f }, { 20.0f, 4.0f, 0.0f }, false, 0 };
+	guideProbe.heldMirrorReflection = true;
+	Vector3 guideStart{}, guideEnd{};
+	const bool guideClipsToFloor = LaserRenderer::ProjectBeamToFloor(guideProbe, guideFloor, guideStart, guideEnd) &&
+		std::abs(guideStart.y - 0.525f) < 0.001f && std::abs(guideEnd.x - 10.0f) < 0.001f;
+	guideProbe.heldMirrorReflection = false;
+	const bool guideNeedsHeldMirror = !LaserRenderer::ProjectBeamToFloor(guideProbe, guideFloor, guideStart, guideEnd);
+	guideProbe.heldMirrorReflection = true;
+	guideProbe.start = { 0.0f, -2.0f, 0.0f };
+	guideProbe.end = { 4.0f, -1.0f, 0.0f };
+	const bool noGuideBelowFloor = !LaserRenderer::ProjectBeamToFloor(guideProbe, guideFloor, guideStart, guideEnd);
+	guideProbe.start = { 0.0f, 2.0f, 0.0f };
+	guideProbe.end = { 0.0f, 5.0f, 0.0f };
+	const bool noGuideForVerticalBeam = !LaserRenderer::ProjectBeamToFloor(guideProbe, guideFloor, guideStart, guideEnd);
+	// 回転した足場でも端で切り、斜めに床下から出る光は床上の部分だけ案内します。
+	const OBB rotatedFloor = Collision::MakeOBB({ { 1.0f, 1.0f, 1.0f }, { 0.0f, 0.785398f, 0.0f }, {} }, { 10.0f, 0.5f, 5.0f });
+	guideProbe.start = { -20.0f, 2.0f, 0.0f };
+	guideProbe.end = { 20.0f, 2.0f, 0.0f };
+	const bool rotatedGuideClips = LaserRenderer::ProjectBeamToFloor(guideProbe, rotatedFloor, guideStart, guideEnd) &&
+		std::abs(Dot(Subtract(guideStart, rotatedFloor.center), rotatedFloor.orientations[2])) <= rotatedFloor.size.z + 0.001f &&
+		std::abs(Dot(Subtract(guideEnd, rotatedFloor.center), rotatedFloor.orientations[2])) <= rotatedFloor.size.z + 0.001f;
+	guideProbe.start = { 0.0f, -1.0f, 0.0f };
+	guideProbe.end = { 8.0f, 2.0f, 0.0f };
+	const bool guideEntersFromBelow = LaserRenderer::ProjectBeamToFloor(guideProbe, guideFloor, guideStart, guideEnd) &&
+		std::abs(guideStart.x - 4.0f) < 0.01f && std::abs(guideEnd.x - 8.0f) < 0.01f;
+	// 反射光の壁面接触だけを履歴に残し、止めた後1.2秒で消えることを確認します。
+	Mirror trailMirror({ 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, -1.0f }, 4.0f, 4.0f);
+	Laser trailProbe;
+	trailProbe.SetOrigin({ 0.0f, 0.0f, -2.0f });
+	trailProbe.SetDirection({ 0.0f, 0.0f, 1.0f });
+	trailProbe.SetMaxDistance(12.0f);
+	const OBB trailWall = Collision::MakeOBB({ { 1.0f, 1.0f, 1.0f }, {}, { 0.0f, 0.0f, -5.0f } }, { 2.0f, 2.0f, 0.2f });
+	trailProbe.Update({ &trailMirror }, { trailWall }, 0.06f);
+	auto trailSegments = trailProbe.GetSegments();
+	// 鏡、反射先の壁、空中終点を描画が区別でき、縦横どちらの鏡も接触を伝えます。
+	const bool impactKinds = trailSegments.size() == 2 && trailSegments[0].touchedMirror &&
+		trailSegments[1].stoppedBySurface && fromFront.isHit && fromBack.isHit &&
+		overheadSegments.size() == 2 && overheadSegments[0].touchedMirror;
+	const bool surfaceRecorded = impactKinds && trailSegments.size() == 2 && trailSegments[1].isReflected &&
+		trailSegments[1].hasSurfaceImpact && std::abs(trailSegments[1].surfaceImpactPosition.z + 4.8f) < 0.01f &&
+		trailSegments[1].surfaceImpactNormal.z > 0.99f;
+	// 元の光線は短いまま、反射後は遠方まで進み、途中の壁では止まります。
+	Laser longReflection;
+	longReflection.SetOrigin({ 0.0f, 0.0f, -2.0f });
+	longReflection.SetDirection({ 0.0f, 0.0f, 1.0f });
+	longReflection.SetMaxDistance(3.0f);
+	longReflection.SetReflectedMaxDistance(120.0f);
+	longReflection.Update({ &trailMirror }, {});
+	const bool reachesFarTarget = longReflection.GetSegments().size() == 2 &&
+		longReflection.IsHitSphere({ { 0.0f, 0.0f, -40.0f }, 0.5f }, 0.0f);
+	longReflection.Update({ &trailMirror }, { trailWall });
+	const bool wallStopsReflection = longReflection.GetSegments().size() == 2 &&
+		!longReflection.IsHitSphere({ { 0.0f, 0.0f, -40.0f }, 0.5f }, 0.0f);
+	longReflection.Update({}, {});
+	const bool sourceLengthUnchanged = longReflection.GetSegments().size() == 1 &&
+		!longReflection.GetSegments()[0].touchedMirror && !longReflection.GetSegments()[0].stoppedBySurface &&
+		std::abs(Length(Subtract(longReflection.GetSegments()[0].end, longReflection.GetSegments()[0].start)) - 3.0f) < 0.01f;
+	StageHazardLights trailLights;
+	trailLights.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.1f);
+	trailLights.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.2f);
+	// 停止中の接触点は目印を描かず、動いた後に通過した位置を残します。
+	const bool noStationaryMarker = trailLights.GetSurfaceTrails(4).empty();
+	if (trailSegments.size() > 1) { trailSegments[1].surfaceImpactPosition.x += 0.5f; }
+	trailLights.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.1f);
+	const bool trailCreated = trailLights.GetSurfaceTrails(4).size() == 1;
+	if (trailSegments.size() > 1) { trailSegments[1].surfaceImpactPosition.x += 0.5f; }
+	trailLights.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.1f);
+	const auto& movingTrails = trailLights.GetSurfaceTrails(4);
+	const bool trailFollows = movingTrails.size() == 2 && movingTrails[0].position.x < movingTrails[1].position.x &&
+		movingTrails[1].position.x < trailSegments[1].surfaceImpactPosition.x;
+	trailLights.UpdateStaticOnly(nullptr, {}, 0.6f);
+	const bool trailRemains = trailLights.GetSurfaceTrails(4).size() == 2;
+	trailLights.UpdateStaticOnly(nullptr, {}, 0.51f);
+	const bool olderTrailExpires = trailLights.GetSurfaceTrails(4).size() == 1;
+	trailLights.UpdateStaticOnly(nullptr, {}, 0.11f);
+	const bool trailExpires = trailLights.GetSurfaceTrails(4).empty();
+	// 接触が途切れてから再開しても、離れた二点をつなぐ偽の跡は出しません。
+	if (trailSegments.size() > 1) { trailSegments[1].surfaceImpactPosition.x += 0.5f; }
+	trailLights.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.1f);
+	const bool noReentryMarker = trailLights.GetSurfaceTrails(4).empty();
+	// Stageで使う13単位なら中間地点付近まで届き、それより先へは伸びません。
+	longReflection.SetReflectedMaxDistance(13.0f);
+	longReflection.Update({ &trailMirror }, {});
+	const bool boundedRange = longReflection.IsHitSphere({ { 0.0f, 0.0f, -10.0f }, 0.5f }, 0.0f) &&
+		!longReflection.IsHitSphere({ { 0.0f, 0.0f, -16.0f }, 0.5f }, 0.0f);
+	// 横鏡では止まっていた接触が消えても、その場所に最後の濃い色を残します。
+	if (trailSegments.size() > 1) { trailSegments[1].horizontalReflection = true; }
+	StageHazardLights horizontalTrails;
+	horizontalTrails.UpdateStaticOnly(nullptr, [&trailSegments](const std::vector<LaserSegment>&) { return trailSegments; }, 0.1f);
+	horizontalTrails.UpdateStaticOnly(nullptr, {}, 0.1f);
+	const bool lastContactRetained = horizontalTrails.GetSurfaceTrails(4).size() == 1 &&
+		horizontalTrails.GetSurfaceTrails(4)[0].strong;
+	LaserSurfaceTrail opacityProbe{ {}, { 0.0f, 1.0f, 0.0f }, 0.0f, true };
+	const float initialOpacity = opacityProbe.GetOpacity();
+	opacityProbe.age = 0.30f;
+	const float heldOpacity = opacityProbe.GetOpacity();
+	opacityProbe.age = 0.75f;
+	const float fadingOpacity = opacityProbe.GetOpacity();
+	opacityProbe.age = 1.20f;
+	const bool impactFadeCorrect = initialOpacity > 0.99f && heldOpacity > 0.99f &&
+		fadingOpacity > 0.0f && fadingOpacity < heldOpacity && opacityProbe.GetOpacity() == 0.0f;
+	horizontalTrails.UpdateStaticOnly(nullptr, {}, 1.21f);
+	const bool lastContactExpires = horizontalTrails.GetSurfaceTrails(4).empty();
 	carryableMirror_->Update(0.05f, mirrorPosition, 0.0f, false, false, 25.0f, true, 1000.0f);
 	const bool pointsDown = horizontalMirror.ReflectDirection({ 0.0f, -1.0f, 0.0f }).y < -0.7f;
 	carryableMirror_->Update(0.5f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
@@ -1498,13 +1734,30 @@ Vector3 Stage1GameplaySmoke::VerifyCarryMirrorControls(const InitializeContext& 
 	const Vector3 returnedNormal = horizontalMirror.GetNormal();
 	const bool movementRestoresAim = carryableMirror_->IsHorizontalHeld() && std::abs(returnedNormal.x) < 0.01f &&
 		std::abs(returnedNormal.z) < 0.01f && std::abs(returnedNormal.y) > 0.99f;
+	// 横持ちで左右へ大きく振ってもPlayerの前方内に収まります。
+	carryableMirror_->Update(1.0f, mirrorPosition, 0.0f, false, false, 1000.0f, true, 0.0f);
+	const float rightYaw = carryableMirror_->GetObject().GetRotate().y;
+	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
+	carryableMirror_->SetCarried(true);
+	carryableMirror_->Update(1.0f, mirrorPosition, 0.0f, false, false, -1000.0f, true, 0.0f);
+	const float leftYaw = carryableMirror_->GetObject().GetRotate().y;
+	const bool wideHorizontalAim = rightYaw > 1.35f && rightYaw < 1.50f && leftYaw < -1.35f && leftYaw > -1.50f;
+	// 横持ちをほぼ縦まで傾けて置いても、水平姿勢だけで判別せず照準を保ちます。
+	carryableMirror_->Update(0.5f, mirrorPosition, 0.0f, false, false, 0.0f, true, 1000.0f);
+	const bool nearlyVertical = std::abs(carryableMirror_->GetMirror().GetNormal().y) < 0.5f;
+	carryableMirror_->Update(0.01f, mirrorPosition, 0.0f, true);
+	Vector3 droppedAim{};
+	const bool extremeTiltPreserved = nearlyVertical && carryableMirror_->IsHorizontalReflectionMode() &&
+		carryableMirror_->GetHorizontalReflectionAim(mirrorPosition, droppedAim);
+	carryableMirror_->SetCarried(true);
+	carryableMirror_->Update(0.30f, mirrorPosition, 0.0f, false, false, 0.0f, false, 0.0f);
 	carryableMirror_->SetCarried(true);
 	carryableMirror_->Update(1.0f, mirrorPosition, 0.0f, false);
-	gameplaySmokeCarryMirrorHorizontalControl_ = stageSlowContact && reflectsBothSides && pointsUp && overheadReflectsForward && assistedForward && pointsDown && shortDragHeld && returnIsGradual && movementRestoresAim && initialUpSlope && initialDownSlope &&
+	gameplaySmokeCarryMirrorHorizontalControl_ = stageSlowContact && reflectsFrontOnly && pointsUp && overheadReflectsForward && assistedForward && reflectedTargetHit && aimAssistWorks && separateMirrorDirections && rotatedSurfaceBounds && extremeTiltPreserved && guideClipsToFloor && guideNeedsHeldMirror && noGuideBelowFloor && noGuideForVerticalBeam && rotatedGuideClips && guideEntersFromBelow && boundedRange && surfaceRecorded && reachesFarTarget && wallStopsReflection && sourceLengthUnchanged && noStationaryMarker && trailCreated && trailFollows && trailRemains && olderTrailExpires && trailExpires && noReentryMarker && lastContactRetained && lastContactExpires && impactFadeCorrect && wideHorizontalAim && pointsDown && shortDragHeld && returnIsGradual && movementRestoresAim && initialUpSlope && initialDownSlope &&
 		isHorizontalMirrorFacingUp &&
-		isHorizontalMirrorFacingDown &&
+		isHorizontalMirrorFacingDown && sameCenterBothSides &&
 		isHorizontalMirrorFurtherForward &&
-		doesLongRightMouseHoldKeepVertical;
+		doesLongRightMouseHoldKeepHorizontal && leftHoldKeepsVertical;
 	return mirrorPosition;
 }
 
@@ -1617,7 +1870,14 @@ void Stage1GameplaySmoke::VerifyLaserBlockingAndDrop(const Vector3& mirrorPositi
 	const Sphere behindBackface{ { 0.0f, 0.0f, 1.20f }, 1.14f };
 	touchingHazard.SetStaticLights(backfaceLight.GetSegments());
 	touchingHazard.UpdateStaticOnly(&behindBackface, {});
-	const bool backfaceStopsAndProtects = backfaceLight.GetSegments().size() == 1 &&
+	// 鏡の裏で止まるだけなら、反射中の光が来た場合も強い火花にしません。
+	LaserSegment stoppedEffect{};
+	stoppedEffect.touchedMirror = true;
+	stoppedEffect.isReflected = true;
+	LaserSegment reflectedEffect = stoppedEffect;
+	reflectedEffect.hitMirror = true;
+	const bool effectClassification = !stoppedEffect.HasBrightEndEffect() && reflectedEffect.HasBrightEndEffect();
+	const bool backfaceStopsAndProtects = effectClassification && backfaceLight.GetSegments().size() == 1 &&
 		backfaceLight.GetSegments()[0].touchedMirror && !backfaceLight.GetSegments()[0].hitMirror &&
 		touchingHazard.IsPlayerHit() && !touchingHazard.IsPlayerHitThroughPlacedMirrors(behindBackface, { &backfaceMirror });
 	gameplaySmokeMirrorBlocksPlayer_ = gameplaySmokeMirrorBlocksPlayer_ &&

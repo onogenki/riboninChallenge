@@ -5,6 +5,8 @@
 #include "MyMath.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <utility>
 
 using namespace MyMath;
 
@@ -158,13 +160,16 @@ void LaserRenderer::Draw(const std::vector<LaserSegment>& segments, const Engine
 				segment.end.y + endSide.y,
 				segment.end.z + endSide.z,
 			};
+			// 反射後だけ距離を渡し、光が進む方向に沿った流れを表示します。
+			const float startV = segment.isReflected ? -0.001f : 0.0f;
+			const float endV = segment.isReflected ? -(Length(beamVector) + 0.001f) : 1.0f;
 			const Vertex quadVertices[6]{
-				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, 0.0f },
-				{ { startRight.x, startRight.y, startRight.z, colorStrength }, 1.0f, 0.0f },
-				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, 1.0f },
-				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, 0.0f },
-				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, 1.0f },
-				{ { endLeft.x, endLeft.y, endLeft.z, colorStrength }, 0.0f, 1.0f },
+				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, startV },
+				{ { startRight.x, startRight.y, startRight.z, colorStrength }, 1.0f, startV },
+				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, endV },
+				{ { startLeft.x, startLeft.y, startLeft.z, colorStrength }, 0.0f, startV },
+				{ { endRight.x, endRight.y, endRight.z, colorStrength }, 1.0f, endV },
+				{ { endLeft.x, endLeft.y, endLeft.z, colorStrength }, 0.0f, endV },
 			};
 			for (const Vertex& vertex : quadVertices) {
 				resources.mappedVertices[drawVertexCount++] = vertex;
@@ -280,6 +285,216 @@ void LaserRenderer::Draw(const std::vector<LaserSegment>& segments, const Engine
 }
 
 
+// 実際の反射区間を床面へ垂直に投影し、床の外と床下を切り落とします。
+bool LaserRenderer::ProjectBeamToFloor(const LaserSegment& segment, const MyMath::OBB& floor, Vector3& start, Vector3& end)
+{
+	if (!segment.heldMirrorReflection || floor.orientations[1].y <= 0.1f || floor.size.x <= 0.0f || floor.size.z <= 0.0f) { return false; }
+	const Vector3 normal = floor.orientations[1];
+	const Vector3 top = Add(floor.center, Multiply(floor.size.y, normal));
+	const auto project = [&](const Vector3& point) {
+		return Subtract(point, Vector3{ 0.0f, Dot(Subtract(point, top), normal) / normal.y, 0.0f });
+	};
+	const Vector3 projectedStart = project(segment.start);
+	const Vector3 projectedEnd = project(segment.end);
+	float first = 0.0f;
+	float last = 1.0f;
+	// 線分を床の四辺と上面で切り、床から外れた案内を表示しません。
+	const auto clip = [&](float a, float b, float minimum, float maximum) {
+		const float delta = b - a;
+		if (std::abs(delta) < 0.00001f) { return a >= minimum && a <= maximum; }
+		float enter = (minimum - a) / delta;
+		float exit = (maximum - a) / delta;
+		if (enter > exit) { std::swap(enter, exit); }
+		first = (std::max)(first, enter);
+		last = (std::min)(last, exit);
+		return first <= last;
+	};
+	const Vector3 a = Subtract(projectedStart, floor.center);
+	const Vector3 b = Subtract(projectedEnd, floor.center);
+	const float startHeight = Dot(Subtract(segment.start, top), normal);
+	const float endHeight = Dot(Subtract(segment.end, top), normal);
+	if (!clip(Dot(a, floor.orientations[0]), Dot(b, floor.orientations[0]), -floor.size.x, floor.size.x) ||
+		!clip(Dot(a, floor.orientations[2]), Dot(b, floor.orientations[2]), -floor.size.z, floor.size.z) ||
+		!clip(startHeight, endHeight, -0.001f, (std::numeric_limits<float>::max)())) { return false; }
+	const Vector3 offset = Multiply(0.025f, normal);
+	start = Add(Lerp(projectedStart, projectedEnd, first), offset);
+	end = Add(Lerp(projectedStart, projectedEnd, last), offset);
+	return Length(Subtract(end, start)) > 0.15f;
+}
+
+// 床に沿った控えめな破線で、手持ち鏡から進む光の方向と距離を示します。
+void LaserRenderer::DrawFloorGuide(const std::vector<LaserSegment>& segments, const std::vector<MyMath::OBB>& groundObbs, const Engine::Camera& camera)
+{
+	if (!dxCommon_ || std::none_of(segments.begin(), segments.end(),
+		[](const LaserSegment& segment) { return segment.heldMirrorReflection; })) { return; }
+	const UINT frameIndex = dxCommon_->GetFrameIndex();
+	if (frameIndex >= kFrameSlotCount) { return; }
+	FrameResources& frame = frameResources_[frameIndex];
+	if (frame.serial != dxCommon_->GetFrameSerial()) { frame.serial = dxCommon_->GetFrameSerial(); frame.nextDraw = 0; }
+	if (frame.nextDraw == frame.draws.size()) {
+		frame.draws.emplace_back();
+		if (!CreateDrawResources(frame.draws.back())) { frame.draws.pop_back(); return; }
+	}
+	DrawResources& resources = frame.draws[frame.nextDraw++];
+	if (!resources.mappedVertices || !resources.mappedConstantData) { return; }
+	size_t count = 0;
+	std::vector<std::pair<Vector3, Vector3>> drawnRanges;
+	for (const LaserSegment& segment : segments) {
+		if (!segment.heldMirrorReflection) { continue; }
+		drawnRanges.clear();
+		for (const MyMath::OBB& floor : groundObbs) {
+			if (count / 6 >= maximumSegmentCount_ * 3) { break; }
+			Vector3 start{}, end{};
+			if (floor.orientations[1].y < 0.8f || !ProjectBeamToFloor(segment, floor, start, end)) { continue; }
+			// 同じ位置に重なった床Colliderは一度だけ描き、線を過剰に明るくしません。
+			const bool duplicate = std::any_of(drawnRanges.begin(), drawnRanges.end(), [&](const auto& range) {
+				return Length(Subtract(range.first, start)) < 0.02f && Length(Subtract(range.second, end)) < 0.02f;
+			});
+			if (duplicate) { continue; }
+			drawnRanges.emplace_back(start, end);
+			const Vector3 direction = Subtract(end, start);
+			const float length = Length(direction);
+			// 足場ごとの線の座標を反射点からの距離にそろえ、床の境界でも連続させます。
+			const Vector3 normal = floor.orientations[1];
+			const float height = Dot(Subtract(segment.start, floor.center), normal) - floor.size.y;
+			const Vector3 projectedOrigin = Subtract(segment.start, Vector3{ 0.0f, height / normal.y, 0.0f });
+			const float phaseStart = Dot(Subtract(start, projectedOrigin), Normalize(direction));
+			const Vector3 side = Multiply(0.10f, Normalize(Cross(normal, direction)));
+			const Vector3 a = Subtract(start, side), b = Add(start, side);
+			const Vector3 c = Add(end, side), d = Subtract(end, side);
+			const Vertex vertices[6]{
+				{ { a.x, a.y, a.z, 1.0f }, 0.0f, phaseStart }, { { b.x, b.y, b.z, 1.0f }, 1.0f, phaseStart },
+				{ { c.x, c.y, c.z, 1.0f }, 1.0f, phaseStart + length }, { { a.x, a.y, a.z, 1.0f }, 0.0f, phaseStart },
+				{ { c.x, c.y, c.z, 1.0f }, 1.0f, phaseStart + length }, { { d.x, d.y, d.z, 1.0f }, 0.0f, phaseStart + length },
+			};
+			for (const Vertex& vertex : vertices) { resources.mappedVertices[count++] = vertex; }
+		}
+	}
+	if (count == 0) { return; }
+	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+	resources.mappedConstantData->color = color_;
+	resources.mappedConstantData->softGlowMode = 5.0f;
+	resources.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(rootSignature_.Get());
+	commandList->SetPipelineState(graphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
+	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
+	commandList->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
+}
+
+// 更新済みの接触位置と終点へ、Cameraを向く光を重ねます。判定や光の経路は変更しません。
+void LaserRenderer::DrawEndEffects(const std::vector<LaserSegment>& segments, const Engine::Camera& camera)
+{
+	if (!dxCommon_ || segments.empty()) { return; }
+	const UINT frameIndex = dxCommon_->GetFrameIndex();
+	if (frameIndex >= kFrameSlotCount) { return; }
+	FrameResources& frame = frameResources_[frameIndex];
+	if (frame.serial != dxCommon_->GetFrameSerial()) { frame.serial = dxCommon_->GetFrameSerial(); frame.nextDraw = 0; }
+	if (frame.nextDraw == frame.draws.size()) {
+		frame.draws.emplace_back();
+		if (!CreateDrawResources(frame.draws.back())) { frame.draws.pop_back(); return; }
+	}
+	DrawResources& resources = frame.draws[frame.nextDraw++];
+	if (!resources.mappedVertices || !resources.mappedConstantData) { return; }
+	size_t count = 0;
+	const auto& world = camera.GetWorldMatrix();
+	const Vector3 cameraRight = Normalize(Vector3{ world.m[0][0], world.m[0][1], world.m[0][2] });
+	const Vector3 cameraUp = Normalize(Vector3{ world.m[1][0], world.m[1][1], world.m[1][2] });
+	for (const LaserSegment& segment : segments) {
+		if (count / 6 >= maximumSegmentCount_ * 3) { break; }
+		if (Length(Subtract(segment.end, segment.start)) < 0.0001f) { continue; }
+		const bool impact = segment.touchedMirror || segment.stoppedBySurface;
+		// 鏡の接触点と反射後の先端を強め、それ以外は従来の弱い演出にします。
+		const bool reflectedEffect = segment.HasBrightEndEffect();
+		// 鏡の厚みに埋もれないよう、接触点をCamera側へわずかにずらします。
+		Vector3 towardCamera = Subtract(camera.GetTranslate(), segment.end);
+		if (Length(towardCamera) > 0.0001f) { towardCamera = Normalize(towardCamera); }
+		const Vector3 center = Add(segment.end, Multiply(impact ? 0.08f : 0.0f, towardCamera));
+		// 反射に関係する光だけ広く描き、元の光源の終点や非反射の壁は小さく保ちます。
+		const float radius = reflectedEffect ? (impact ? 1.4f : 0.9f) : (impact ? 0.55f : 0.24f);
+		const Vector3 right = Multiply(radius, cameraRight), up = Multiply(radius, cameraUp);
+		const Vector3 a = Subtract(Subtract(center, right), up), b = Add(Subtract(center, up), right);
+		const Vector3 c = Add(Add(center, right), up), d = Add(Subtract(center, right), up);
+		const float intensity = (reflectedEffect ? 2.0f : 0.0f) + (impact ? 1.0f : 0.0f);
+		const Vertex vertices[6]{
+			{ { a.x, a.y, a.z, intensity }, 0.0f, 0.0f }, { { b.x, b.y, b.z, intensity }, 1.0f, 0.0f },
+			{ { c.x, c.y, c.z, intensity }, 1.0f, 1.0f }, { { a.x, a.y, a.z, intensity }, 0.0f, 0.0f },
+			{ { c.x, c.y, c.z, intensity }, 1.0f, 1.0f }, { { d.x, d.y, d.z, intensity }, 0.0f, 1.0f },
+		};
+		for (const Vertex& vertex : vertices) { resources.mappedVertices[count++] = vertex; }
+	}
+	if (count == 0) { return; }
+	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+	resources.mappedConstantData->color = color_;
+	resources.mappedConstantData->softGlowMode = 6.0f;
+	resources.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(rootSignature_.Get());
+	commandList->SetPipelineState(graphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
+	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
+	commandList->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
+}
+
+// 表面の法線に沿って淡い跡を描き、消えるまで1.2秒の履歴を見せます。
+void LaserRenderer::DrawSurfaceTrails(const std::vector<LaserSurfaceTrail>& trails, const Engine::Camera& camera)
+{
+	if (!dxCommon_ || trails.empty()) { return; }
+	const UINT frameIndex = dxCommon_->GetFrameIndex();
+	if (frameIndex >= kFrameSlotCount) { return; }
+	FrameResources& frame = frameResources_[frameIndex];
+	if (frame.serial != dxCommon_->GetFrameSerial()) {
+		frame.serial = dxCommon_->GetFrameSerial();
+		frame.nextDraw = 0;
+	}
+	if (frame.nextDraw == frame.draws.size()) {
+		frame.draws.emplace_back();
+		if (!CreateDrawResources(frame.draws.back())) { frame.draws.pop_back(); return; }
+	}
+	DrawResources& resources = frame.draws[frame.nextDraw++];
+	if (!resources.mappedVertices || !resources.mappedConstantData) { return; }
+	size_t count = 0;
+	const size_t capacity = maximumSegmentCount_ * 3;
+	for (const LaserSurfaceTrail& trail : trails) {
+		if (count / 6 >= capacity || trail.age >= 1.2f) { break; }
+		const Vector3 normal = Normalize(trail.normal);
+		if (Length(normal) < 0.0001f) { continue; }
+		const Vector3 reference = std::abs(normal.y) < 0.9f ? Vector3{ 0.0f, 1.0f, 0.0f } : Vector3{ 1.0f, 0.0f, 0.0f };
+		// 横鏡の直接照射は床の照明に埋もれないよう、履歴より少し大きく描きます。
+		const float radius = trail.strong ? 0.32f : 0.22f;
+		const Vector3 right = Multiply(radius, Normalize(Cross(reference, normal)));
+		const Vector3 up = Multiply(radius, Normalize(Cross(normal, right)));
+		const Vector3 center = Add(trail.position, Multiply(0.015f, normal));
+		const Vector3 a = Subtract(Subtract(center, right), up);
+		const Vector3 b = Add(Subtract(center, up), right);
+		const Vector3 c = Add(Add(center, right), up);
+		const Vector3 d = Add(Subtract(center, right), up);
+		// 接触跡の寿命を共通計算し、横鏡の色だけ最初の0.3秒は濃く保ちます。
+		const float alpha = trail.GetOpacity();
+		const float intensity = trail.strong ? 2.0f + alpha : alpha;
+		const Vertex vertices[6]{
+			{ { a.x, a.y, a.z, intensity }, 0.0f, 0.0f }, { { b.x, b.y, b.z, intensity }, 1.0f, 0.0f },
+			{ { c.x, c.y, c.z, intensity }, 1.0f, 1.0f }, { { a.x, a.y, a.z, intensity }, 0.0f, 0.0f },
+			{ { c.x, c.y, c.z, intensity }, 1.0f, 1.0f }, { { d.x, d.y, d.z, intensity }, 0.0f, 1.0f },
+		};
+		for (const Vertex& vertex : vertices) { resources.mappedVertices[count++] = vertex; }
+	}
+	if (count == 0) { return; }
+	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
+	resources.mappedConstantData->color = color_;
+	resources.mappedConstantData->softGlowMode = 4.0f;
+	resources.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
+	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
+	commandList->SetGraphicsRootSignature(rootSignature_.Get());
+	commandList->SetPipelineState(graphicsPipelineState_.Get());
+	commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
+	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
+	commandList->DrawInstanced(static_cast<UINT>(count), 1, 0, 0);
+}
 // 近づいた光と接触点を鏡面に描き、鏡の端では光が外にはみ出さないよう切り取ります。
 void LaserRenderer::DrawMirrorImpacts(
 	const std::vector<LaserSegment>& segments,
@@ -305,15 +520,16 @@ void LaserRenderer::DrawMirrorImpacts(
 
 	const Vector3 center = mirror.GetCenter();
 	const Vector3 normal = mirror.GetNormal();
-	const Vector3 referenceAxis = std::abs(Dot(normal, Vector3{ 0.0f, 1.0f, 0.0f })) > 0.99f
-		? Vector3{ 1.0f, 0.0f, 0.0f } : Vector3{ 0.0f, 1.0f, 0.0f };
-	const Vector3 right = Normalize(Cross(referenceAxis, normal));
-	const Vector3 up = Normalize(Cross(normal, right));
+	// 予兆と接触光も反射判定と同じ鏡面の軸へ置きます。
+	const Vector3 right = mirror.GetSurfaceRight();
+	const Vector3 up = mirror.GetSurfaceUp();
 	// PlayerとCameraが反対側でも鏡本体に隠れないよう、見えている面へ同じ位置を描きます。
 	const float cameraSide = Dot(Subtract(camera.GetTranslate(), center), normal);
 	const float playerSide = Dot(Subtract(playerPosition, center), normal);
 	const float side = (std::abs(cameraSide) > 0.0001f ? cameraSide : playerSide) >= 0.0f ? 1.0f : -1.0f;
-	const Vector3 surfaceCenter = Add(center, Multiply(0.025f * side, normal));
+	// 裏側はモデルの厚み分も移動し、背面の外へ光を重ねます。
+	const float surfaceOffset = side > 0.0f ? 0.025f : -(mirror.GetBackSurfaceDepth() + 0.025f);
+	const Vector3 surfaceCenter = Add(center, Multiply(surfaceOffset, normal));
 	const float halfWidth = mirror.GetWidth() * 0.5f;
 	const float halfHeight = mirror.GetHeight() * 0.5f;
 	// Playerの予兆距離3.0より短くし、鏡に近づいた時だけ表示します。
@@ -363,8 +579,8 @@ void LaserRenderer::DrawMirrorImpacts(
 			const float u1 = 0.5f + (x1 - hitX) / (2.0f * radiusX);
 			const float v0 = 4.5f + static_cast<float>(glowDirection) + (y0 - hitY) / (2.0f * radiusY);
 			const float v1 = 4.5f + static_cast<float>(glowDirection) + (y1 - hitY) / (2.0f * radiusY);
-			// 負の強さは接触点を表し、淡い予兆とLight色の中心を描き分けます。
-			const float visualIntensity = layer == 0 ? strength : -strength;
+			// 反射しない接触は別の値を渡し、強い鏡面火花を出さないようにします。
+			const float visualIntensity = layer == 0 ? strength : (segment.hitMirror ? -strength : -1.0f - strength);
 			const Vertex vertices[6]{
 				{ { bl.x, bl.y, bl.z, visualIntensity }, u0, v0 },
 				{ { br.x, br.y, br.z, visualIntensity }, u1, v0 },
@@ -384,7 +600,8 @@ void LaserRenderer::DrawMirrorImpacts(
 	resources.mappedConstantData->viewProjection = camera.GetViewProjectionMatrix();
 	resources.mappedConstantData->color = color_;
 	resources.mappedConstantData->softGlowMode = 0.0f;
-	resources.mappedConstantData->sourceMarkerTime = 0.0f;
+	// 鏡面上の接触火花も、同じLightの時間で変化させます。
+	resources.mappedConstantData->sourceMarkerTime = sourceMarkerTime_;
 	ID3D12GraphicsCommandList* commandList = dxCommon_->GetCommandList();
 	commandList->SetGraphicsRootSignature(rootSignature_.Get());
 	commandList->SetPipelineState(graphicsPipelineState_.Get());
@@ -392,6 +609,17 @@ void LaserRenderer::DrawMirrorImpacts(
 	commandList->IASetVertexBuffers(0, 1, &resources.vertexBufferView);
 	commandList->SetGraphicsRootConstantBufferView(0, resources.constantResource->GetGPUVirtualAddress());
 	commandList->DrawInstanced(static_cast<UINT>(count * 6), 1, 0, 0);
+
+	// 実際の接触点を見える鏡面へ移し、鏡の裏側からも周囲へ散る火花を見せます。
+	std::vector<LaserSegment> visibleImpacts;
+	for (const LaserSegment& segment : segments) {
+		if (!segment.touchedMirror || segment.impactMirrorSlot != mirrorSlot) { continue; }
+		const Vector3 offset = Subtract(segment.end, center);
+		LaserSegment visible = segment;
+		visible.end = Add(Add(surfaceCenter, Multiply(Dot(offset, right), right)), Multiply(Dot(offset, up), up));
+		visibleImpacts.push_back(visible);
+	}
+	DrawEndEffects(visibleImpacts, camera);
 }
 
 bool LaserRenderer::CreateRootSignature()

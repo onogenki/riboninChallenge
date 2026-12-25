@@ -14,6 +14,7 @@ Title、Debug、Stage1が共通で使うSceneの土台です。全Sceneは`Initi
 `BaseScene`は共通の状態変数を持たず、Camera生成・登録を補助するだけです。
 `Engine::CameraManager`と`MainCamera`はTitle・Debug・Stage1がそれぞれ`private`で所有します。ManagerはCameraを名前で登録しますが、Camera本体の所有権は受け取りません。
 `Object3dCommon`と`Engine::SpriteCommon`は必要なSceneだけがManagerから借り、Scene終了時に共有本体を破棄しません。
+`Object3dCommon::Initialize()`は同じDeviceでPipelineが完成済みなら再利用し、SceneごとのCameraは各Sceneが登録し直します。途中で生成に失敗した場合は再利用しません。
 `Engine::Sprite`は各画面が画像ごとに所有し、位置・色を更新した後、`SceneRenderPipeline`が共通Pipelineを設定して描画します。
 不要なDirectX、Object、Audioヘッダは含めず、各Sceneが必要なものだけを自分のヘッダで読み込みます。
 各Sceneが前方宣言した`Engine::CameraManager`や`Camera`を`unique_ptr`で安全に破棄できるよう、Sceneのコンストラクタとデストラクタはそれぞれのcpp側に置きます。
@@ -121,7 +122,11 @@ Sceneの切替では`SceneManager`が`BaseScene`の仮想関数を呼び、各Sc
 
 `isGrounded_`は接地判定の結果で、`isMirrorGuardMode_`は鏡を構えているかを表します。接地中でも空中でも構えられるため、二つは同時に成立できます。現在は一つの排他的なStateにせず、それぞれの条件を共通の移動処理で使います。今後、攻撃や被弾などで更新処理や遷移が複雑になれば、独立した状態の組み合わせも含めてStateクラスを検討します。
 
+携帯鏡を持つだけでは移動速度を変えず、構え操作中だけ同じ方向への通常移動の0.8倍にします。ジャンプ速度は鏡を持つ前と同じです。`Stage::UpdateStagePlayer()`が構え状態を`Player`へ渡し、`Player::MovementState::Update()`が速度倍率を適用します。構え中の向き固定と浮遊停止は別の状態として保ちます。
+
 Pauseは`Stage::UpdatePauseState()`がプレイ中・停止中・遷移中の三状態を管理します。停止や解除のフレームでは本編更新を待ち、描画準備とImGuiのBegin/Endを行う順序を保ちます。
+
+TabはPlayerを操作できる間に受け付け、開始・死亡・Goal演出中は受け付けません。復帰後の無敵時間や開始カメラの引き継ぎ中でもPlayerが動けるなら受け付けます。`StagePauseOverlay`のTab案内は操作可能になってからフェードインし、Playerが入力で移動したら消え、操作可能な状態で３秒停止すると再びフェードインします。案内の表示とTabの受付は独立しています。
 
 ### 関数・ファイルを分ける基準
 
@@ -243,6 +248,12 @@ Object、Player、Mirror、Light Puzzleの所有者は引き続き`Stage`で、U
 Playerの入力を携帯Mirrorへ渡す処理、固定Mirror・鏡床・携帯Mirrorを反射対象として集める処理、危険LightをMirrorで反射する処理を置く実装ファイルです。
 DoorやSwitchの進行規則は`StageLightPuzzle`、いつMirror処理を呼ぶかは`Stage::Update()`が担当します。
 持っている鏡の向きはCameraではなく`Player::GetFacingYaw()`から決めます。`Stage::UpdateMirrorGameplay()`がこの角度を渡し、`CarryableMirror::Update()`が位置・見た目・反射面・Colliderを同じ角度へ追従させます。
+携帯鏡の反射仕様：
+- 反射するのはモデルの水色の表面だけです。裏面に当たった光は反射せず停止します。横持ちの裏返し操作は、水色の表面を上下どちらに向けるかを切り替えます。
+- 鏡面の範囲と向きはモデルの水色部分の寸法とTransformから決めます。枠や鏡面の外で反射しないことを確認します。
+- 横持ちの鏡を置く時は、その時の向きと反射補助の送り先を保持します。置く前後で同じ光の反射方向が急に変わらず、複数の鏡も各自の送り先を持ちます。
+- 鏡に当たっても反射しない場合は以前の弱いエフェクトを使い、反射した接触点だけに派手な火花を表示します。
+- 水色のモデル・鏡面の大きさや、ステージ配置を確認なしに変更しません。死亡や初期化で置いた状態と反射補助をリセットします。
 
 ### 固定鏡の配置を変えたい時
 
@@ -937,6 +948,7 @@ Stage1本編はPlayer・Mirror・Door・Cameraを更新し、Smoke Testの記録
 Title画面のModel Shelf、Inspector、3D/2D Edit Viewの選択状態を担当します。
 TitleSceneはCamera・Light・Scene切替を担当し、モデル・Spriteは`TitleObjectManager`が所有します。
 `TitleEditor`へ一覧と「追加・削除する操作窓口」だけを渡します。
+TitleのModel Shelfは初めてEdit Viewを開いた時に走査します。通常のTitle開始時は走査を待たず、Scene終了時に一覧と走査済み状態を破棄します。
 初期モデル・初期画像・SkyBox DDSのどれかが読めない場合、`TitleScene::Initialize()`がログを残し、未生成物の更新・描画を止めます。Scene切替入力だけは受け付けます。
 
 初期配置の通常モデル・Animationモデル・Spriteの数はそれぞれ保持します。

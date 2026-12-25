@@ -483,6 +483,7 @@
 	<ClInclude Include="game\StartupRouteSmoke.h" />
 	<ClInclude Include="game\loading\LoadingScene.h" />
 	<ClInclude Include="game\stageSelect\StageSelectScene.h" />
+	<ClInclude Include="game\RuleOverlayLayout.h" />
 	<ClInclude Include="game\stageSelect\StageSelectOverlay.h" />
     <ClInclude Include="game\mirror\CarryableMirror.h" />
     <ClInclude Include="game\mirror\FixedMirror.h" />

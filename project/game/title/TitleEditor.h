@@ -65,6 +65,8 @@ private:
 
 	// resourcesから見つけたモデル・Textureの表示一覧です。
 	SceneEditor::ShelfState shelfState_{};
+	// Titleごとに初回の編集時だけ素材一覧を準備します。
+	bool shelfScanned_ = false;
 	// 3Dモデルを編集するViewのCamera・選択状態です。
 	SceneEditor::ViewportState modelViewportState_{};
 	// Spriteを編集するViewの選択状態です。

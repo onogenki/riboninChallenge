@@ -56,6 +56,8 @@ public:
 	const std::vector<std::string>& GetAvailableSceneNames() const;
 	// 次Sceneの予約・切替処理・待機期間のいずれかが残っている時にtrueを返します。
 	bool HasPendingScene() const { return nextScene_ != nullptr || isChangingScene_ || sceneChangeCooldownFrames_ > 0; }
+	// フェード開始から切替先の表示完了まで、画面操作を受け付けないために使います。
+	bool IsTransitionInProgress() const;
 
 private:
 	// 連続したScene切替を避け、Loadingを描画できる期間を確保する待機フレーム数です。
