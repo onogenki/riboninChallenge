@@ -16,6 +16,8 @@ public:
 	bool WasSuccessful() const { return wasSuccessful_; }
 
 private:
+	// Scene描画後の画像を保存し、成功した保存先だけを返します。
+	bool CaptureSceneImage(const char* prefix, std::string& capturePath);
 	// 結果をlogsへ一度だけ書き、Gameが終了要求を出せる状態にします。
 	void Finish(bool success, const std::string& reason);
 
@@ -45,7 +47,21 @@ private:
 	std::string titleLogoFadeCapturePath_;
 	bool spacePromptOffCaptured_ = false;
 	std::string spacePromptOffCapturePath_;
+	// 選択画面のP案内を開閉した実画面を保存します。
+	bool ruleOpenKeyQueued_ = false;
+	bool ruleImageCaptured_ = false;
+	bool ruleCloseKeyQueued_ = false;
+	std::string ruleCapturePath_;
 	bool stageSelectCaptured_ = false;
+	// Stage1のPauseとルールの開閉を実画面で確認します。
+	bool pauseKeyQueued_ = false;
+	bool pauseRuleKeyQueued_ = false;
+	bool pauseRuleImageCaptured_ = false;
+	bool pauseRuleCloseKeyQueued_ = false;
+	bool pauseResumeKeyQueued_ = false;
+	std::string pauseRuleCapturePath_;
+	bool inspectorCheckedBeforePause_ = false;
+	bool inspectorSelectedBeforePause_ = false;
 	bool stage1Captured_ = false;
 	std::string stage1CapturePath_;
 	std::string stageSelectCapturePath_;

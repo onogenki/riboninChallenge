@@ -121,22 +121,21 @@ namespace
 	const StagePauseMode& GetPausedMode() { static const StagePausedMode mode; return mode; }
 	const StagePauseMode& GetLeavingMode() { static const StageLeavingMode mode; return mode; }
 
-	// Playerが操作可能な通常時だけPauseに入れる条件を一か所へそろえます。
-	bool AllowsPause(int hp, bool deathPlaying, bool goalPlaying, bool startPlaying, float invulnerability)
+	// 開始・死亡・Goal演出中はPauseを受け付けません。
+	bool AllowsPause(int hp, bool deathPlaying, bool goalPlaying, bool startPlaying)
 	{
-		return hp > 0 && !deathPlaying && !goalPlaying && !startPlaying && invulnerability <= 0.0f;
+		return hp > 0 && !deathPlaying && !goalPlaying && !startPlaying;
 	}
 
 	// Pauseの選択と遷移失敗時の停止を、Sceneを切り替えずに確認します。
 	bool CheckPauseModeTransitions()
 	{
-		// 各演出と無敵の条件を個別に変え、禁止が漏れないことを確認します。
-		if (!AllowsPause(1, false, false, false, 0.0f) ||
-			AllowsPause(0, false, false, false, 0.0f) ||
-			AllowsPause(1, true, false, false, 0.0f) ||
-			AllowsPause(1, false, true, false, 0.0f) ||
-			AllowsPause(1, false, false, true, 0.0f) ||
-			AllowsPause(1, false, false, false, 0.01f)) { return false; }
+		// 各演出の条件を個別に変え、禁止が漏れないことを確認します。
+		if (!AllowsPause(1, false, false, false) ||
+			AllowsPause(0, false, false, false) ||
+			AllowsPause(1, true, false, false) ||
+			AllowsPause(1, false, true, false) ||
+			AllowsPause(1, false, false, true)) { return false; }
 		const StagePauseMode* mode = &GetPlayingMode();
 		bool stopped = false;
 		StagePauseInput input{};
@@ -482,12 +481,12 @@ void Stage::InitializeGameplaySmoke()
 			const bool noWarpBeforePickup = Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f &&
 				stagePauseOverlay_->IsNoWarpPromptVisible();
 			UpdateMirrorInteraction(false, false, 0.0f);
-			stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false);
 			carryableMirror_->SetCarried(true);
 			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), start, true, 1280.0f, 720.0f);
 			const bool noPromptWhileCarried = !stagePauseOverlay_->IsPickupPromptVisible();
 			carryableMirror_->SetCarried(false);
-			const Vector3 droppedPosition{ start.x + 7.0f, start.y, start.z };
+			const Vector3 droppedPosition{ start.x + 6.0f, start.y, start.z };
 			carryableMirror_->SetDroppedPosition(droppedPosition);
 			// 移動した鏡自身には粒子を出さず、対応する初期地点に一粒だけ出るか確認します。
 			auto* particles = Engine::ParticleManager::GetInstance();
@@ -528,7 +527,7 @@ void Stage::InitializeGameplaySmoke()
 				std::abs(recallPromptPosition.x - startPromptPosition.x) < 0.01f &&
 				std::abs(recallPromptPosition.y - startPromptPosition.y) < 0.01f;
 			// 初期地点と鏡の両方に届く時も、同じ一枚を拾える鏡の位置へ出します。
-			const Vector3 overlapPosition{ start.x + 3.5f, start.y, start.z };
+			const Vector3 overlapPosition{ start.x + 3.0f, start.y, start.z };
 			stagePauseOverlay_->UpdatePickupPrompt(&promptCamera, carryableMirror_.get(), overlapPosition, true, 1280.0f, 720.0f);
 			const Vector2 overlapPromptPosition = stagePauseOverlay_->GetPickupSprites().front()->GetPosition();
 			const bool pickupPreferred = stagePauseOverlay_->IsPickupPromptVisible() &&
@@ -550,7 +549,7 @@ void Stage::InitializeGameplaySmoke()
 			const bool recallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
 			UpdateMirrorInteraction(false, false, 0.0f);
 			const bool restored = wasHorizontalBeforeRecall &&
-				Length(Subtract(carryableMirror_->GetMirror().GetCenter(), start)) < 0.001f &&
+				Length(Subtract(carryableMirror_->GetObject().GetTranslate(), start)) < 0.001f &&
 				!carryableMirror_->IsPlacedHorizontally() &&
 				!carryableMirror_->CanReturnToStart(start);
 			player_->SetPosition(farPosition);
@@ -593,15 +592,15 @@ void Stage::InitializeGameplaySmoke()
 			stagePauseOverlay_->ShowNoWarpPrompt();
 			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 			const bool noWarpShown = stagePauseOverlay_->IsNoWarpPromptVisible();
-			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.5f, false, false);
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.5f, false);
 			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 			const Vector2 stoppedPosition = stagePauseOverlay_->GetNoWarpSprites().front()->GetPosition();
-			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.1f, false, false);
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.1f, false);
 			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 			const Vector2 stillPosition = stagePauseOverlay_->GetNoWarpSprites().front()->GetPosition();
 			const bool noWarpStopped = stagePauseOverlay_->IsNoWarpPromptVisible() &&
 				std::abs(stoppedPosition.x - stillPosition.x) < 0.01f;
-			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.4f, false, false);
+			stagePauseOverlay_->Update(1280.0f, 720.0f, 0.4f, false);
 			stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 			const bool noWarpHidden = !stagePauseOverlay_->IsNoWarpPromptVisible();
 			// 中間地点では現在の鏡を動かさず、死亡・E操作の復帰先だけ更新します。
@@ -615,19 +614,19 @@ void Stage::InitializeGameplaySmoke()
 				const Vector3 expectedPosition = droppedPosition;
 
 				const bool movedDropped = checkpointReached_ &&
-					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), expectedPosition)) < 0.001f;
+					Length(Subtract(carryableMirror_->GetObject().GetTranslate(), expectedPosition)) < 0.001f;
 				// 死亡演出完了後の実際の復帰処理で、Playerと鏡が中間地点へ戻ることを確認します。
 				lightDeath_.Reset();
 				lightDeath_.Begin(*player_, stageLightWarning_);
 				UpdateLightDeath(1.1f);
-				const bool respawnedAtCheckpoint = !lightDeath_.IsPlaying() && playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
+				const bool respawnedAtCheckpoint = !lightDeath_.IsPlaying() && playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_ &&
 					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f &&
-					Length(Subtract(carryableMirror_->GetMirror().GetCenter(), checkpointMirrorPosition_)) < 0.001f &&
+					Length(Subtract(carryableMirror_->GetObject().GetTranslate(), checkpointMirrorPosition_)) < 0.001f &&
 					!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
 				// 中間地点からやり直してもHPは2のまま、所持状態は初期化されます。
 				carryableMirror_->SetCarried(true);
 				const bool restarted = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
-					playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
+					playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ &&
 					(!stageStart_ || (!stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying())) &&
 					checkpointReached_ && !carryableMirror_->HasBeenCarried() &&
 					Length(Subtract(player_->GetPosition(), checkpointPosition_)) < 0.001f;
@@ -635,7 +634,7 @@ void Stage::InitializeGameplaySmoke()
 				stageLightWarning_.Reset(*player_);
 				carryableMirror_->SetDroppedPosition(droppedPosition);
 				UpdateCheckpoint();
-				const bool onlyOnce = Length(Subtract(carryableMirror_->GetMirror().GetCenter(), droppedPosition)) < 0.001f;
+				const bool onlyOnce = Length(Subtract(carryableMirror_->GetObject().GetTranslate(), droppedPosition)) < 0.001f;
 				checkpointReached_ = false;
 				carryableMirror_->SetCarried(true);
 				const Vector3 carriedBefore = carryableMirror_->GetMirror().GetCenter();
@@ -699,8 +698,8 @@ void Stage::InitializeGameplaySmoke()
 						playerInvulnerabilityRemaining_ == 0.8f && blinkDuringPlayerInvulnerability_ &&
 						!lastDroppedMirror_ && !carryableMirror_->HasBeenCarried() && !other->HasBeenCarried() &&
 						Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
-						Length(Subtract(carryableMirror_->GetMirror().GetCenter(), primaryStart)) < 0.001f &&
-						Length(Subtract(other->GetMirror().GetCenter(), otherStart)) < 0.001f;
+						Length(Subtract(carryableMirror_->GetObject().GetTranslate(), primaryStart)) < 0.001f &&
+						Length(Subtract(other->GetObject().GetTranslate(), otherStart)) < 0.001f;
 					// 死亡後の長押しは、二枚のうち最後に使った鏡へも移動せずNoEを表示します。
 					player_->SetPosition(farPosition);
 					UpdateMirrorInteraction(true, true, 1.1f);
@@ -708,7 +707,7 @@ void Stage::InitializeGameplaySmoke()
 					const bool secondWarpBlocked = Length(Subtract(player_->GetPosition(), farPosition)) < 0.001f &&
 						stagePauseOverlay_->IsNoWarpPromptVisible();
 					UpdateMirrorInteraction(false, false, 0.0f);
-					stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+					stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false);
 					const bool secondRestartOk = RestartFromCheckpoint() && lightDeath_.GetRemainingHp() == 2 &&
 						playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ &&
 						activeCheckpointIndex_ == 1 && Length(Subtract(player_->GetPosition(), secondRespawn)) < 0.001f &&
@@ -783,7 +782,7 @@ void Stage::InitializeGameplaySmoke()
 				stagePauseOverlay_->UpdateNoWarpPrompt(&promptCamera, start, true, 1280.0f, 720.0f);
 				const bool horizontalShowsNoE = stagePauseOverlay_->IsNoWarpPromptVisible();
 				UpdateMirrorInteraction(false, false, 0.0f);
-				stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false, false);
+				stagePauseOverlay_->Update(1280.0f, 720.0f, 1.0f, false);
 				multipleMirrorsOk = warpedToSecond && horizontalRejected && horizontalShowsNoE;
 				// 二枚を中間地点へ移した後、選択しても各鏡固有の位置と向きが混ざらないことを確認します。
 				if (hasCheckpoint_ && additionalCarryableMirrors_.empty()) {
@@ -824,15 +823,15 @@ void Stage::InitializeGameplaySmoke()
 					const bool firstRecallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
 					UpdateMirrorInteraction(false, false, 0.0f);
 					const bool firstRecalled = firstRecallConsumed &&
-						Length(Subtract(first->GetMirror().GetCenter(), firstCheckpoint)) < 0.001f &&
-						Length(Subtract(second->GetMirror().GetCenter(), secondDropped)) < 0.001f && lastDroppedMirror_ == second;
+						Length(Subtract(first->GetObject().GetTranslate(), firstCheckpoint)) < 0.001f &&
+						Length(Subtract(second->GetObject().GetTranslate(), secondDropped)) < 0.001f && lastDroppedMirror_ == second;
 					player_->SetPosition(secondCheckpoint);
 					SelectCarryableMirrorForInteraction();
 					const bool secondRecallConsumed = !UpdateMirrorInteraction(true, true, 0.016f);
 					UpdateMirrorInteraction(false, false, 0.0f);
 					const bool secondRecalled = secondRecallConsumed &&
-						Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f &&
-						Length(Subtract(first->GetMirror().GetCenter(), firstCheckpoint)) < 0.001f && lastDroppedMirror_ == second;
+						Length(Subtract(second->GetObject().GetTranslate(), secondCheckpoint)) < 0.001f &&
+						Length(Subtract(first->GetObject().GetTranslate(), firstCheckpoint)) < 0.001f && lastDroppedMirror_ == second;
 					// 二枚→一枚→二枚の順で、所持する鏡と各復帰先が重複しないことを確認します。
 					const size_t originalCheckpointCount = checkpoints_.size();
 					CheckpointPlacement one = checkpoints_[0];
@@ -851,14 +850,14 @@ void Stage::InitializeGameplaySmoke()
 					player_->SetPosition(one.position);
 					UpdateCheckpoint();
 					const bool switchedToFirst = carryableMirror_.get() == first && first->IsCarried() &&
-						!second->IsCarried() && Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f &&
+						!second->IsCarried() && Length(Subtract(second->GetObject().GetTranslate(), secondCheckpoint)) < 0.001f &&
 						Length(Subtract(first->GetStartPosition(), one.mirrorPositions[0])) < 0.001f;
 					player_->SetPosition(two.position);
 					UpdateCheckpoint();
 					const bool bothRelocated = carryableMirror_.get() == first && first->IsCarried() &&
 						Length(Subtract(first->GetStartPosition(), two.mirrorPositions[0])) < 0.001f &&
 						Length(Subtract(second->GetStartPosition(), two.mirrorPositions[1])) < 0.001f &&
-						Length(Subtract(second->GetMirror().GetCenter(), secondCheckpoint)) < 0.001f;
+						Length(Subtract(second->GetObject().GetTranslate(), secondCheckpoint)) < 0.001f;
 					checkpoints_.resize(originalCheckpointCount);
 					first->SetCarried(false);
 					multipleMirrorsOk = multipleMirrorsOk && distinctStarts && selectedSecond && restoredFirst &&
@@ -906,8 +905,8 @@ void Stage::InitializeGameplaySmoke()
 			carryableMirror_->SetCarried(true);
 			const bool restartFromBeginning = RestartFromCheckpoint() &&
 				lightDeath_.GetRemainingHp() == StageLightDeath::kMaximumHp && lightDeath_.GetDisplayedHp() == StageLightDeath::kMaximumHp && !lightDeath_.IsPlaying() && !checkpointReached_ &&
-				stageStart_ && !stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying() && playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ && !CanEnterPause() &&
-				Length(Subtract(carryableMirror_->GetMirror().GetCenter(), start)) < 0.001f &&
+				stageStart_ && !stageStart_->IsPlaying() && !stageStart_->IsCameraHandoffPlaying() && playerInvulnerabilityRemaining_ == 0.8f && !blinkDuringPlayerInvulnerability_ &&
+				Length(Subtract(carryableMirror_->GetObject().GetTranslate(), start)) < 0.001f &&
 				!carryableMirror_->HasBeenCarried() && !lastDroppedMirror_;
 			lightDeath_.Reset();
 			stageLightWarning_.Reset(*player_);
@@ -1373,16 +1372,24 @@ bool Stage::UpdatePauseState()
 	}
 	Engine::Input* input = Engine::Input::GetInstance();
 	StagePauseInput pauseInput{};
-	pauseInput.active = ImGuiManager::GetInstance()->IsGameViewActive();
-	pauseInput.tabPressed = input->TriggerKey(DIK_TAB);
-	if (pauseInput.active && !IsPausePlaying()) {
+	// シーン遷移中は停止状態を保ち、PやTabによる割り込みを受け付けません。
+	pauseInput.active = ImGuiManager::GetInstance()->IsGameViewActive() &&
+		!Engine::SceneManager::GetInstance()->IsTransitionInProgress();
+	// ルール表示中と開閉したフレームは、裏側のポーズ操作を受け付けません。
+	const bool wasRuleVisible = stagePauseOverlay_ && stagePauseOverlay_->IsRuleVisible();
+	if (stagePauseOverlay_ && pauseInput.active && !IsPausePlaying() && input->TriggerKey(DIK_P)) {
+		stagePauseOverlay_->ToggleRule();
+	}
+	const bool blockPauseControls = wasRuleVisible || (stagePauseOverlay_ && stagePauseOverlay_->IsRuleVisible());
+	pauseInput.tabPressed = !blockPauseControls && input->TriggerKey(DIK_TAB);
+	if (pauseInput.active && !IsPausePlaying() && !blockPauseControls) {
 		if (input->TriggerKey(DIK_W)) { pauseSelection_ = (pauseSelection_ + 2) % 3; }
 		if (input->TriggerKey(DIK_S)) { pauseSelection_ = (pauseSelection_ + 1) % 3; }
 	}
 	if (IsPausePlaying() && pauseInput.tabPressed) { pauseSelection_ = 0; }
 	if (stagePauseOverlay_) { stagePauseOverlay_->SetPauseSelection(pauseSelection_); }
 	pauseInput.selection = pauseSelection_;
-	pauseInput.confirmPressed = input->TriggerKey(DIK_SPACE);
+	pauseInput.confirmPressed = !blockPauseControls && input->TriggerKey(DIK_SPACE);
 	pauseInput.restart = [this]() { return RestartFromCheckpoint(); };
 	pauseInput.requestStageSelect = []()
 	{
@@ -1390,6 +1397,7 @@ bool Stage::UpdatePauseState()
 	};
 	bool stopGameplay = false;
 	pauseState_ = &pauseState_->Update(pauseInput, stopGameplay);
+	if (stagePauseOverlay_ && IsPausePlaying()) { stagePauseOverlay_->HideRule(); }
 	if (!stopGameplay) {
 		return false;
 	}
@@ -1410,11 +1418,11 @@ bool Stage::AdvancePlayerInvulnerability(float deltaTime)
 	return invulnerable;
 }
 
-// 無敵と各演出中にTabで操作を止めず、復帰完了まで処理を進めます。
+// 操作できない演出中はPauseを受け付けず、完了まで処理を進めます。
 bool Stage::CanEnterPause() const
 {
 	return AllowsPause(lightDeath_.GetRemainingHp(), lightDeath_.IsPlaying(), stageGoal_.IsPlaying(),
-		stageStart_ && (stageStart_->IsPlaying() || stageStart_->IsCameraHandoffPlaying()), playerInvulnerabilityRemaining_);
+		stageStart_ && stageStart_->IsPlaying());
 }
 
 // 初期化前は通常プレイ扱いとし、描画と入力案内から状態の内部型を隠します。
@@ -1444,14 +1452,13 @@ void Stage::Update()
 			PostQuitMessage(1);
 			return;
 		}
-		// マウス移動だけではTab案内の待機時間をリセットしません。
+		// Tabを受け付ける時だけ案内を表示し、操作可能な状態と一致させます。
 		const bool hintEnabled = ImGuiManager::GetInstance()->IsGameViewActive() &&
-			IsPausePlaying() && lightDeath_.GetRemainingHp() > 0;
+			IsPausePlaying() && CanEnterPause() && !Engine::SceneManager::GetInstance()->IsTransitionInProgress();
 		stagePauseOverlay_->Update(
 			static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientWidth()),
 			static_cast<float>(Engine::DirectXCommon::GetInstance()->GetClientHeight()),
 			Engine::DirectXCommon::GetInstance()->GetDeltaTime(),
-			hintEnabled && Engine::Input::GetInstance()->IsAnyInputActive(false),
 			hintEnabled);
 	}
 	if (UpdatePauseState()) {
@@ -1500,7 +1507,14 @@ void Stage::Update()
 				}
 			}
 		}
+		const Vector3 positionBeforeInput = player_ ? player_->GetPosition() : Vector3{};
 		isStageStartPlaying = wasLightDeathPlaying || wasGoalPlaying ? false : UpdateStagePlayer(deltaTime);
+		// 入力で実際に動いたフレームだけ案内を消し、浮遊では消しません。
+		if (player_ && stagePauseOverlay_ && !isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying &&
+			CanEnterPause() && Length(Subtract(player_->GetPosition(), positionBeforeInput)) > 0.0001f &&
+			(Length(player_->GetMoveDirection()) > 0.01f || Engine::Input::GetInstance()->TriggerKey(DIK_SPACE))) {
+			stagePauseOverlay_->DismissTabHint();
+		}
 		// 本編移動後に落下を判定し、開始演出・死亡・Goal・ワープ中の接触を避けます。
 		if (player_ && !isStageStartPlaying && !wasLightDeathPlaying && !wasGoalPlaying && !wasInvulnerable &&
 			!lightDeath_.IsPlaying() && !stageGoal_.IsPlaying()) {
@@ -1797,11 +1811,14 @@ void Stage::Draw()
 	sceneRendererContext.drawParticles = true;
 	StageSceneRenderer::Draw(sceneRendererContext);
 	if (stagePauseOverlay_) {
-		// HPはScene切替まで表示し、Tab案内は無操作時の透明度で右上へ重ねます。
+		// HPはScene切替まで表示し、操作可能な時だけTab案内を右上へ重ねます。
 		SceneRenderPipeline::DrawSprites(
 			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetHpSprites());
-		SceneRenderPipeline::DrawSprites(
-			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetTabSprites());
+		// 描画直前にも演出状態を確認し、死亡・Goal開始フレームに案内を残しません。
+		if (IsPausePlaying() && CanEnterPause() && !Engine::SceneManager::GetInstance()->IsTransitionInProgress()) {
+			SceneRenderPipeline::DrawSprites(
+				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetTabSprites());
+		}
 		if (stagePauseOverlay_->IsFocusMarkerVisible()) {
 			SceneRenderPipeline::DrawSprites(Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetFocusSprites());
 		}
@@ -1818,12 +1835,21 @@ void Stage::Draw()
 		if (!IsPausePlaying()) {
 			SceneRenderPipeline::DrawSprites(
 				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetPauseSprites());
+			// P案内はルールを開く前に表示します。
+			SceneRenderPipeline::DrawSprites(
+				Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetRuleGuideSprites());
 		}
 	}
 	if (stageGoal_.IsOverlayVisible()) {
 		// Cameraが光へ近づいた後だけ、3Dと案内の上から白いSpriteを重ねます。
 		SceneRenderPipeline::DrawSprites(
 			Engine::SpriteCommon::GetInstance(), stageGoal_.GetOverlaySprites());
+	}
+
+	// 操作方法はPで閉じるまで、ゲーム内の案内や演出より手前に重ねます。
+	if (stagePauseOverlay_ && !IsPausePlaying() && stagePauseOverlay_->IsRuleVisible()) {
+		SceneRenderPipeline::DrawSprites(
+			Engine::SpriteCommon::GetInstance(), stagePauseOverlay_->GetRuleSprites());
 	}
 
 	// PostEffect・SwapChain・ImGui・Presentは、全Scene共通のPipelineへ任せます。
@@ -1856,6 +1882,8 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 		return false;
 	}
 
+	// 本編と自動検証の両方で、移動更新より前に鏡の所持状態を渡します。
+	player_->SetMirrorCarried(carryableMirror_ && carryableMirror_->IsCarried());
 	if (gameplaySmoke_.IsEnabled()) {
 		// 自動検証ではCameraに影響されない世界+X方向へ歩かせます。
 		Player::ControlInput smokeControl{};
@@ -1871,8 +1899,7 @@ bool Stage::UpdateStagePlayer(float deltaTime)
 		return false;
 	}
 
-	// Game View内で携帯Mirrorを構える時だけ、鏡・Cameraと同じ条件で移動・Jumpを弱めます。
-	// Inspectorなどを操作しただけでは、Playerの速度や浮遊を変えません。
+	// Game View内の構え操作だけを向き固定へ渡し、Inspector操作では構えません。
 	const Vector2 mouse = Engine::Input::GetInstance()->GetMouseScreen();
 	const bool isMirrorGuarding =
 		carryableMirror_ &&

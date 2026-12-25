@@ -50,6 +50,11 @@ void StartupRouteSmoke::Update()
 	++totalUpdateCount_;
 	if (sceneName == "STAGE1") {
 		stage1ElapsedSeconds_ += Engine::DirectXCommon::GetInstance()->GetDeltaTime();
+		// Inspectorの初期選択は、Pause操作を加える前に確認します。
+		if (!inspectorCheckedBeforePause_ && stage1ElapsedSeconds_ >= 3.5f) {
+			inspectorSelectedBeforePause_ = ImGuiManager::GetInstance()->IsInspectorSelected();
+			inspectorCheckedBeforePause_ = true;
+		}
 	}
 
 	// 開発構成は実際のTriggerKeyとTitleScene::Updateを通してスキップを確認します。
@@ -131,8 +136,24 @@ void StartupRouteSmoke::Update()
 #endif
 		{ stageSelectRequested_ = sceneManager->ChangeSceneWithFade("STAGE_SELECT"); }
 	}
+#ifdef USE_IMGUI
+	// 選択画面を戻る前にPでルールを開閉し、表示中の画像を記録します。
+	if (checkTitleSkip_ && sceneName == "STAGE_SELECT" && !titleReturnRequested_ &&
+		!sceneManager->IsTransitionInProgress() && !Engine::Input::GetInstance()->IsInteractionBlocked()) {
+		if (!ruleOpenKeyQueued_ && stageSelectDrawCount_ >= 25) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_P);
+			ruleOpenKeyQueued_ = true;
+		} else if (ruleImageCaptured_ && !ruleCloseKeyQueued_) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_P);
+			ruleCloseKeyQueued_ = true;
+		}
+	}
+#endif
 	// 再訪テストは選択画面からTitleへ戻り、もう一度選択画面へ進んでからStage1へ入ります。
 	if (checkTitleSkip_ && sceneName == "STAGE_SELECT" && !titleReturnRequested_ && stageSelectCaptured_ &&
+#ifdef USE_IMGUI
+		ruleCloseKeyQueued_ &&
+#endif
 		!sceneManager->HasPendingScene()) {
 #ifdef USE_IMGUI
 		Engine::Input::GetInstance()->QueueSmokeKey(DIK_BACK);
@@ -160,6 +181,24 @@ void StartupRouteSmoke::Update()
 #endif
 		{ stage1Requested_ = sceneManager->ChangeSceneWithFade("STAGE1"); }
 	}
+#ifdef USE_IMGUI
+	// 開始演出後にPauseのルールも開閉し、通常操作へ戻します。
+	if (checkTitleSkip_ && sceneName == "STAGE1" && !Engine::Input::GetInstance()->IsInteractionBlocked()) {
+		if (!pauseKeyQueued_ && stage1ElapsedSeconds_ >= 4.0f) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_TAB);
+			pauseKeyQueued_ = true;
+		} else if (pauseKeyQueued_ && !pauseRuleKeyQueued_ && stage1ElapsedSeconds_ >= 4.3f) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_P);
+			pauseRuleKeyQueued_ = true;
+		} else if (pauseRuleImageCaptured_ && !pauseRuleCloseKeyQueued_) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_P);
+			pauseRuleCloseKeyQueued_ = true;
+		} else if (pauseRuleCloseKeyQueued_ && !pauseResumeKeyQueued_ && stage1ElapsedSeconds_ >= 5.0f) {
+			Engine::Input::GetInstance()->QueueSmokeKey(DIK_TAB);
+			pauseResumeKeyQueued_ = true;
+		}
+	}
+#endif
 	if (sceneName == "STAGE1" && stage1ElapsedSeconds_ >= 6.0f && stage1DrawCount_ > 0) {
 		bool earlyInputChecksPassed = true;
 #ifdef USE_IMGUI
@@ -174,7 +213,10 @@ void StartupRouteSmoke::Update()
 			titleDrawCount_ > 0 && titleIntroCaptured_ && titleStopCaptured_ && titleLogoFadeCaptured_ && spacePromptOffCaptured_ &&
 			(checkTitleSkip_ ? (titleSkipConfirmed_ && titleReturnSkipConfirmed_) : (titleHoldCaptured_ && titleHoldElapsedSeconds_ >= 0.9f && titleHoldElapsedSeconds_ < 1.2f)) &&
 			stageSelectCaptured_ && stageSelectDrawCount_ > 0 && stage1Captured_ &&
-			ImGuiManager::GetInstance()->IsInspectorSelected();
+#ifdef USE_IMGUI
+			(!checkTitleSkip_ || (ruleImageCaptured_ && ruleCloseKeyQueued_ && pauseRuleImageCaptured_ && pauseResumeKeyQueued_)) &&
+#endif
+			inspectorCheckedBeforePause_ && inspectorSelectedBeforePause_;
 		Finish(passed, passed ? "Fade route and Stage1 Inspector after start succeeded." : "A scene or Stage1 Inspector check failed.");
 	} else if (totalUpdateCount_ >= 2400) {
 		Finish(false, "The route did not reach Stage1 within 2400 updates.");
@@ -217,17 +259,10 @@ void StartupRouteSmoke::AfterDraw()
 		}
 		// 最初の描画を保存し、モザイク前に2D画像だけが見えることを確認します。
 		if (!titleIntroCaptured_ && title->IsShowingIntroSprites()) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("title_intro_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("title_intro_smoke_", titleIntroCapturePath_)) {
 				Finish(false, "Title introduction screenshot could not be saved.");
 				return;
 			}
-			titleIntroCapturePath_ = path.string();
 			titleIntroCaptured_ = true;
 		}
 		// 後退後に監視画面と周囲が見える構図を保存します。
@@ -236,99 +271,93 @@ void StartupRouteSmoke::AfterDraw()
 				Finish(false, "The camera model was not drawn after the mosaic transition.");
 				return;
 			}
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("title_hold_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("title_hold_smoke_", titleHoldCapturePath_)) {
 				Finish(false, "Title monitor hold screenshot could not be saved.");
 				return;
 			}
-			titleHoldCapturePath_ = path.string();
 			titleHoldCaptured_ = true;
 		}
 		// 演出完了後の画面を保存し、監視画面が外れた実際の構図を確認します。
 		if (!titleStopCaptured_ && titleReadyElapsedSeconds_ >= 0.2f) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("title_stop_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("title_stop_smoke_", titleStopCapturePath_)) {
 				Finish(false, "Title stop screenshot could not be saved.");
 				return;
 			}
-			titleStopCapturePath_ = path.string();
 			titleStopCaptured_ = true;
 		}
 		// タイトル名が浮かぶ途中と完了後を別々に保存し、見た目の変化を確認します。
 		if (!titleLogoFadeCaptured_ && titleReadyElapsedSeconds_ >= 0.85f) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("title_fade_complete_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("title_fade_complete_smoke_", titleLogoFadeCapturePath_)) {
 				Finish(false, "Title fade screenshot could not be saved.");
 				return;
 			}
-			titleLogoFadeCapturePath_ = path.string();
 			titleLogoFadeCaptured_ = true;
 		}
 		// 点滅周期の暗い側も撮影し、Space案内が出続けるだけでないか確認します。
 		if (!spacePromptOffCaptured_ && titleReadyElapsedSeconds_ >= 1.55f) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("title_space_dim_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("title_space_dim_smoke_", spacePromptOffCapturePath_)) {
 				Finish(false, "Title Space prompt screenshot could not be saved.");
 				return;
 			}
-			spacePromptOffCapturePath_ = path.string();
 			spacePromptOffCaptured_ = true;
 		}
 	} else if (sceneName == "STAGE_SELECT") {
 		++stageSelectDrawCount_;
+#ifdef USE_IMGUI
+		// P入力後の実画面を保存し、ルール画像の表示を目視で確認できるようにします。
+		if (checkTitleSkip_ && ruleOpenKeyQueued_ && !ruleImageCaptured_ && stageSelectDrawCount_ >= 29) {
+			if (!CaptureSceneImage("stage_select_rule_smoke_", ruleCapturePath_)) {
+				Finish(false, "Stage Select rule screenshot could not be saved.");
+				return;
+			}
+			ruleImageCaptured_ = true;
+		}
+#endif
 		// Fadeが終わった選択画面も保存し、不要な操作案内が残らないか確認します。
 		if (!stageSelectCaptured_ && stageSelectDrawCount_ >= 35) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("stage_select_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("stage_select_smoke_", stageSelectCapturePath_)) {
 				Finish(false, "Stage Select screenshot could not be saved.");
 				return;
 			}
-			stageSelectCapturePath_ = path.string();
 			stageSelectCaptured_ = true;
 		}
 	} else if (sceneName == "STAGE1") {
 		++stage1DrawCount_;
+#ifdef USE_IMGUI
+		// ポーズ中のルール画像を保存し、Game View上の実際の表示を確認します。
+		if (checkTitleSkip_ && pauseRuleKeyQueued_ && !pauseRuleImageCaptured_ && stage1ElapsedSeconds_ >= 4.5f) {
+			if (!CaptureSceneImage("stage_pause_rule_smoke_", pauseRuleCapturePath_)) {
+				Finish(false, "Pause rule screenshot could not be saved.");
+				return;
+			}
+			pauseRuleImageCaptured_ = true;
+		}
+#endif
 		// Stage1も描画後の画像を残し、Scene名や描画回数だけで成功扱いしません。
 		if (!stage1Captured_ && stage1ElapsedSeconds_ >= 3.0f) {
-			Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
-			std::vector<unsigned char> pixels;
-			int width = 0;
-			int height = 0;
-			const auto path = capture->GetCaptureDirectory("Screenshots") /
-				("stage1_route_smoke_" + capture->MakeTimestampString() + ".bmp");
-			if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+			if (!CaptureSceneImage("stage1_route_smoke_", stage1CapturePath_)) {
 				Finish(false, "Stage1 screenshot could not be saved.");
 				return;
 			}
-			stage1CapturePath_ = path.string();
 			stage1Captured_ = true;
 		}
 	}
+}
+
+// 描画済みの画像だけを取得して保存し、失敗時は呼び出し側がScene別の理由を記録します。
+bool StartupRouteSmoke::CaptureSceneImage(const char* prefix, std::string& capturePath)
+{
+	Engine::CaptureManager* capture = Engine::CaptureManager::GetInstance();
+	std::vector<unsigned char> pixels;
+	int width = 0;
+	int height = 0;
+	const auto path = capture->GetCaptureDirectory("Screenshots") /
+		(std::string(prefix) + capture->MakeTimestampString() + ".bmp");
+	if (!capture->CapturePixels(pixels, width, height) || !capture->SavePixelsAsBmp(path, pixels, width, height)) {
+		return false;
+	}
+	capturePath = path.string();
+	return true;
 }
 
 // ログには順番と描画回数を残し、単なる起動成功と区別できるようにします。
@@ -348,6 +377,7 @@ void StartupRouteSmoke::Finish(bool success, const std::string& reason)
 			<< " stageSelectDraws=" << stageSelectDrawCount_
 			<< " secondLoadingDraws=" << secondLoadingDrawCount_
 			<< " thirdLoadingDraws=" << thirdLoadingDrawCount_
+			<< " ruleCheck=" << ruleImageCaptured_ << "," << ruleCloseKeyQueued_ << "," << pauseRuleImageCaptured_ << "," << pauseResumeKeyQueued_ << " inspector=" << ImGuiManager::GetInstance()->IsInspectorSelected()
 			<< " stage1Capture=" << stage1CapturePath_ << " stage1Draws=" << stage1DrawCount_ << " titleHoldSeconds=" << titleHoldElapsedSeconds_
 			<< " earlyInputs=" << earlyPreparationInputChecked_ << "," << firstIntroInputChecked_ << " titleVisits=" << titleVisitCount_ << " returnSkip=" << titleReturnSkipConfirmed_ << " titleIntroCapture=" << titleIntroCapturePath_ << " titleHoldCapture=" << titleHoldCapturePath_ << " titleSkipConfirmed=" << titleSkipConfirmed_ << " titleStopCapture=" << titleStopCapturePath_ << " titleFadeCapture=" << titleLogoFadeCapturePath_ << " spaceDimCapture=" << spacePromptOffCapturePath_ << " stageSelectCapture=" << stageSelectCapturePath_ << '\n';
 	}

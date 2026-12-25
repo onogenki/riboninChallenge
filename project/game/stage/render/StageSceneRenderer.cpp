@@ -95,7 +95,8 @@ void StageSceneRenderer::Draw(const Context& context)
 	// 固定鏡がないStageでも、JSONで配置した危険Lightは当たり判定と一緒に表示します。
 	// 発射元モデルは通常の3D描画で先に描き、その後で光線を重ねます。
 	context.hazardLights->DrawSourceModels(*context.activeCamera);
-	context.hazardLights->Draw(*context.activeCamera);
+	// 足場も含むCollider一覧を渡し、光の真下が実際に床のある場所だけに案内を出します。
+	context.hazardLights->Draw(*context.activeCamera, context.groundObbs);
 	// 携帯鏡の見える面へ、持っている時も置いている時も予兆と接触位置を重ねます。
 	if (context.player) {
 		if (context.carryableMirror && context.carryableMirror->IsActive()) {

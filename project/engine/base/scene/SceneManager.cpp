@@ -140,6 +140,12 @@ bool SceneManager::ChangeSceneWithFade(const std::string& sceneName)
 	return true;
 }
 
+// フェードと予約済みのScene切替の両方を確認し、遷移中の入力だけを抑えます。
+bool SceneManager::IsTransitionInProgress() const
+{
+	return fadePhase_ != FadePhase::kNone || HasPendingScene();
+}
+
 // 白になる時間だけを固定し、読み込み中は時間ではなくSceneの準備完了を待ちます。
 void SceneManager::UpdateFade()
 {

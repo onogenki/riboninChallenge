@@ -56,7 +56,9 @@ public:
 	{
 		if (Length(player.moveDirection_) > 0.0f) {
 			player.moveDirection_ = Normalize(player.moveDirection_);
-			const float speed = MoveSpeed(player, player.moveDirection_);
+			// 鏡を構えている時だけ減速し、持つだけなら接地中も空中も通常速度にします。
+			const float guardRate = player.isMirrorGuardMode_ ? player.movementSettings_.mirrorGuardMoveSpeedRate : 1.0f;
+			const float speed = MoveSpeed(player, player.moveDirection_) * guardRate;
 			player.position_.x += player.moveDirection_.x * speed * deltaTime;
 			player.position_.z += player.moveDirection_.z * speed * deltaTime;
 			if (CanTurn() && !player.suppressFacingTurn_) {
@@ -100,9 +102,9 @@ public:
 class Player::GroundGuardState final : public MovementState
 {
 public:
-	float MoveSpeed(const Player& player, const Vector3&) const override
+	float MoveSpeed(const Player& player, const Vector3& direction) const override
 	{
-		return player.movementSettings_.moveSpeed * player.movementSettings_.mirrorGuardMoveSpeedRate;
+		return player.GetNormalMoveSpeed(direction);
 	}
 	bool CanJump() const override { return true; }
 	bool CanTurn() const override { return false; }
@@ -111,9 +113,9 @@ public:
 class Player::AirGuardState final : public MovementState
 {
 public:
-	float MoveSpeed(const Player& player, const Vector3&) const override
+	float MoveSpeed(const Player& player, const Vector3& direction) const override
 	{
-		return player.movementSettings_.moveSpeed * player.movementSettings_.mirrorGuardMoveSpeedRate;
+		return player.GetNormalMoveSpeed(direction);
 	}
 	bool CanJump() const override { return false; }
 	bool CanTurn() const override { return false; }
@@ -302,6 +304,7 @@ void Player::ResetForRespawn(const Vector3& position)
 		}
 	}
 	isMirrorGuardMode_ = false;
+	isMirrorCarried_ = false;
 	object_.SetRotate({ 0.0f, 0.0f, 0.0f });
 	object_.SetOpacity(1.0f);
 	// クリア演出で細くした見た目を、次のリスポーンへ持ち越しません。

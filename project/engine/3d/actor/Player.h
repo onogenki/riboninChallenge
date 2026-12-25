@@ -35,10 +35,10 @@ public:
 		float gravity = -18.0f;
 		// ジャンプした瞬間に与える上向きの速さです。
 		float jumpSpeed = 7.0f;
-		// Mirrorを構えている間に掛ける移動速度の倍率です。
-		float mirrorGuardMoveSpeedRate = 0.55f;
-		// Mirrorを構えている間に掛けるジャンプ速度の倍率です。
-		float mirrorGuardJumpSpeedRate = 0.70f;
+		// Mirrorを構えている間の移動倍率です。
+		float mirrorGuardMoveSpeedRate = 0.80f;
+		// 構え中も通常と同じジャンプ速度にします。
+		float mirrorGuardJumpSpeedRate = 1.0f;
 	};
 
 	// モデルを元寸法で読み込み、専用球Colliderの半径とモデル原点からの中心ずれを設定します。
@@ -59,6 +59,8 @@ public:
 	// 携帯Mirrorを構えている間は、移動中でもPlayerの向きを固定します。
 	void SetMirrorGuardMode(bool isMirrorGuardMode) { isMirrorGuardMode_ = isMirrorGuardMode; }
 	bool IsMirrorGuardMode() const { return isMirrorGuardMode_; }
+	// 構えとは別に鏡の所持状態を受け取ります。所持するだけでは減速しません。
+	void SetMirrorCarried(bool carried) { isMirrorCarried_ = carried; }
 	// 設定をまとめて受け取り、Playerだけが移動値を保持・更新できるようにします。
 	void SetMovementSettings(const MovementSettings& settings);
 	// 現在の移動値は読み取り専用で返し、外部からの部分的な書き換えを防ぎます。
@@ -163,6 +165,8 @@ private:
 	float floatOffsetY_ = 0.0f;
 	// 左クリックでMirrorを構えている間だけtrueになり、移動してもPlayerの向きを変えません。
 	bool isMirrorGuardMode_ = false;
+	// 鏡の所持状態を保持します。移動速度は構え状態で決めます。
+	bool isMirrorCarried_ = false;
 	//床に立っているかどうか
 	bool isGrounded_ = false;
 	//床のOBBと重なっているかどうか

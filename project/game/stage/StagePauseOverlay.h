@@ -19,10 +19,18 @@ public:
 
 	// HPと案内に必要なSpriteと画像がそろった時だけ、表示を使えるようにします。
 	bool Initialize(Engine::SpriteCommon* spriteCommon, Engine::DirectXCommon* directXCommon);
-	// 操作中はTab案内を消し、無操作が続いた時だけ右上へ薄く表示します。
-	void Update(float clientWidth, float clientHeight, float deltaTime, bool inputActive, bool hintEnabled);
+	// Tabを受け付ける時だけ案内を右上へ表示します。
+	void Update(float clientWidth, float clientHeight, float deltaTime, bool hintEnabled);
+	// Playerの移動中は案内を消し、停止後は再表示を待ちます。Tab入力は変えません。
+	void DismissTabHint();
 	// W・Sで選んだ項目を描画時に強調します。
 	void SetPauseSelection(int selection);
+	// ポーズ中のP案内とルール画像を管理します。
+	void ToggleRule() { ruleVisible_ = !ruleVisible_; }
+	void HideRule() { ruleVisible_ = false; }
+	bool IsRuleVisible() const { return ruleVisible_; }
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetRuleGuideSprites() const { return ruleGuideSprites_; }
+	const std::vector<std::unique_ptr<Engine::Sprite>>& GetRuleSprites() const { return ruleSprites_; }
 	// 中間ポイント到達の有無に応じて、やり直し案内を切り替えます。
 	bool SetCheckpointReached(bool reached);
 	// 生存数に対応する数字へ切り替え、画像が使えない時は失敗を返します。
@@ -62,6 +70,9 @@ private:
 	std::vector<std::unique_ptr<Engine::Sprite>> tabSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> hpSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> pauseSprites_;
+	std::vector<std::unique_ptr<Engine::Sprite>> ruleGuideSprites_;
+	std::vector<std::unique_ptr<Engine::Sprite>> ruleSprites_;
+	bool ruleVisible_ = false;
 	std::vector<std::unique_ptr<Engine::Sprite>> pickupSprites_;
 	std::vector<std::unique_ptr<Engine::Sprite>> focusSprites_;
 	bool isFocusMarkerVisible_ = false;
@@ -72,5 +83,8 @@ private:
 	int shownHp_ = -1;
 	int pauseSelection_ = 0;
 	bool shownCheckpointReached_ = false;
-	float idleTime_ = 0.0f;
+	bool tabHintDismissed_ = false;
+	float tabHintElapsed_ = 0.0f;
+	// 最後の移動から、Pauseを受け付ける状態で停止していた時間です。
+	float tabHintIdleSeconds_ = 0.0f;
 };

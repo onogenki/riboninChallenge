@@ -30,6 +30,16 @@ void Object3dCommon::Initialize(Engine::DirectXCommon* dxCommon)
 		? std::chrono::steady_clock::now()
 		: std::chrono::steady_clock::time_point{};
 	dxCommon_ = dxCommon;
+	// Scene切替でも同じDeviceと完成済みPipelineを使い、重複するShader生成を避けます。
+	if (pipelinesReady_ && initializedDevice_ == dxCommon->GetDevice()) {
+		if (profileInitialization) {
+			Logger::Log("Object3dCommon initialization: reused existing pipelines.");
+		}
+		return;
+	}
+	// 途中で生成に失敗した場合は、次回に完成済みとして扱いません。
+	pipelinesReady_ = false;
+	initializedDevice_ = nullptr;
 
 	// ルートシグネチャの生成
 	CreateRootSignature();
@@ -50,6 +60,8 @@ void Object3dCommon::Initialize(Engine::DirectXCommon* dxCommon)
 
 	CreateSkyboxRootSignature();
 	CreateSkyboxPipeline();
+	initializedDevice_ = dxCommon->GetDevice();
+	pipelinesReady_ = true;
 	if (profileInitialization) {
 		const double elapsedMilliseconds = std::chrono::duration<double, std::milli>(
 			std::chrono::steady_clock::now() - initializationStart).count();

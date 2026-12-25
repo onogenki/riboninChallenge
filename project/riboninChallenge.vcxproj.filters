@@ -1086,6 +1086,9 @@
 	<ClInclude Include="game\stageSelect\StageSelectScene.h">
 	  <Filter>game\stageSelect</Filter>
 	</ClInclude>
+	<ClInclude Include="game\RuleOverlayLayout.h">
+      <Filter>game</Filter>
+    </ClInclude>
 	<ClInclude Include="game\stageSelect\StageSelectOverlay.h">
 	  <Filter>game\stageSelect</Filter>
 	</ClInclude>

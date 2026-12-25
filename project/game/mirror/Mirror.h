@@ -41,6 +41,28 @@ public:
 	const Vector3& GetNormal() const { return normal_; }
 	float GetWidth() const { return width_; }
 	float GetHeight() const { return height_; }
+	// モデルの回転に沿った鏡面の軸を渡し、傾けた四角い鏡の判定を形に合わせます。
+	void SetSurfaceAxes(const Vector3& right, const Vector3& up) {
+		const Vector3 r = MyMath::Normalize(right), u = MyMath::Normalize(up);
+		if (MyMath::Length(r) > 0.0001f && MyMath::Length(u) > 0.0001f) {
+			surfaceRight_ = r;
+			surfaceUp_ = u;
+			hasSurfaceAxes_ = true;
+		}
+	}
+	// 軸が指定されない固定鏡は、従来の法線から求める向きを使います。
+	Vector3 GetSurfaceRight() const {
+		if (hasSurfaceAxes_) { return surfaceRight_; }
+		const Vector3 worldUp{ 0.0f, 1.0f, 0.0f };
+		const Vector3 reference = std::abs(MyMath::Dot(normal_, worldUp)) > 0.99f ? Vector3{ 1.0f, 0.0f, 0.0f } : worldUp;
+		return MyMath::Normalize(MyMath::Cross(reference, normal_));
+	}
+	Vector3 GetSurfaceUp() const {
+		return hasSurfaceAxes_ ? surfaceUp_ : MyMath::Normalize(MyMath::Cross(normal_, GetSurfaceRight()));
+	}
+	// 裏側の表示面までの距離を保持し、反射判定自体は表面を使います。
+	void SetBackSurfaceDepth(float depth) { backSurfaceDepth_ = depth > 0.0f ? depth : 0.0f; }
+	float GetBackSurfaceDepth() const { return backSurfaceDepth_; }
 
 	// この鏡の面を基準に反転した位置を返し、FixedMirrorが反射Cameraの位置に使います。
 	Vector3 ReflectPoint(const Vector3& point) const {
@@ -104,14 +126,9 @@ public:
 			hitPosition.z - center_.z,
 		};
 
-		// 鏡の法線と平行にならない補助軸から、鏡の横軸と縦軸を作ります。
-		const Vector3 worldUp{ 0.0f, 1.0f, 0.0f };
-		const Vector3 referenceAxis =
-			std::abs(MyMath::Dot(normal_, worldUp)) > 0.99f
-			? Vector3{ 1.0f, 0.0f, 0.0f }
-			: worldUp;
-		const Vector3 right = MyMath::Normalize(MyMath::Cross(referenceAxis, normal_));
-		const Vector3 up = MyMath::Normalize(MyMath::Cross(normal_, right));
+		// モデルと共有する軸を使い、回転した鏡の角でも見た目どおりに判定します。
+		const Vector3 right = GetSurfaceRight();
+		const Vector3 up = GetSurfaceUp();
 		const float localX = MyMath::Dot(fromCenter, right);
 		const float localY = MyMath::Dot(fromCenter, up);
 		if (std::abs(localX) > width_ * 0.5f || std::abs(localY) > height_ * 0.5f) {
@@ -132,8 +149,12 @@ public:
 private:
 	Vector3 center_{ 0.0f, 0.0f, 0.0f };
 	Vector3 normal_{ 0.0f, 0.0f, 1.0f };
+	Vector3 surfaceRight_{};
+	Vector3 surfaceUp_{};
+	bool hasSurfaceAxes_ = false;
 	float width_ = 4.0f;
 	float height_ = 4.0f;
+	float backSurfaceDepth_ = 0.0f;
 	bool isReflectBackface_ = true;
 };
 
